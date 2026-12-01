@@ -11,7 +11,7 @@ export interface KhataPartyDto {
   balance: number; // Dr - Cr: >0 Receivable (You will Get), <0 Payable (You will Give)
   lastTransactionDate?: string | null;
   lastTransactionAmount?: number | null;
-  lastTransactionType?: 'IN' | 'OUT' | 'OTHER' | string | null;
+  lastTransactionType?: 'IN' | 'OUT' | 'TRANSFER' | 'OTHER' | string | null;
   lastTransactionNote?: string | null;
 }
 
@@ -36,6 +36,7 @@ export interface KhataLedgerEntryDto {
   runningBalance: number;
   isEditable: boolean;
   isMultiLineVoucher: boolean;
+  attachmentCount?: number;
 }
 
 export interface KhataLedgerResponse {

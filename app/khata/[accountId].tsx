@@ -21,6 +21,7 @@ import { useAuthStore } from '../../store/authStore';
 import {
   KhataLedgerEntryDto,
   KhataLedgerResponse,
+  KhataPartyDto,
   formatKhataAmount,
   khataService,
 } from '../../services/khataService';
@@ -64,6 +65,9 @@ export default function PartyKhataDetailScreen() {
   const canCreatePayment = hasPermission('Create', 'PaymentVouchers');
   const canUpdatePayment = hasPermission('Update', 'PaymentVouchers');
   const canDeletePayment = hasPermission('Delete', 'PaymentVouchers');
+  const canCreateJournal = hasPermission('Create', 'JournalVouchers');
+  const canUpdateJournal = hasPermission('Update', 'JournalVouchers');
+  const canDeleteJournal = hasPermission('Delete', 'JournalVouchers');
   const canViewStatementPdf =
     user?.isOwner ||
     hasPermission('View', 'AccountStatement') ||
@@ -76,6 +80,7 @@ export default function PartyKhataDetailScreen() {
 
   const [cashBankAccounts, setCashBankAccounts] = useState<ChartOfAccountHeadDto[]>([]);
   const [defaultCashBankId, setDefaultCashBankId] = useState('');
+  const [allParties, setAllParties] = useState<KhataPartyDto[]>([]);
 
   // IN/OUT Entry Sheet State
   const [sheetVisible, setSheetVisible] = useState(false);
@@ -123,17 +128,30 @@ export default function PartyKhataDetailScreen() {
     [accountId, period, getDateRange]
   );
 
+  const refreshParties = useCallback(async () => {
+    try {
+      const summary = await khataService.getParties();
+      setAllParties(summary.parties || []);
+    } catch {
+      // non-fatal
+    }
+  }, []);
+
   useEffect(() => {
     let active = true;
     (async () => {
       try {
-        const [cbList, savedId] = await Promise.all([
+        const [cbList, savedId, partySummary] = await Promise.all([
           chartOfAccountService.getCashBankAccounts(),
           khataService.getSavedCashBankAccount(),
+          khataService.getParties().catch(() => null),
         ]);
         if (!active) return;
         const safeList = cbList || [];
         setCashBankAccounts(safeList);
+        if (partySummary?.parties) {
+          setAllParties(partySummary.parties);
+        }
 
         if (savedId && safeList.some((a) => a.account === savedId)) {
           setDefaultCashBankId(savedId);
@@ -190,6 +208,10 @@ export default function PartyKhataDetailScreen() {
       Alert.alert('Permission Denied', 'You do not have permission to create Payment vouchers.');
       return;
     }
+    if (dir === 'TRANSFER' && !canCreateJournal) {
+      Alert.alert('Permission Denied', 'You do not have permission to create Journal vouchers.');
+      return;
+    }
     setEditingEntry(null);
     setSheetDirection(dir);
     setSheetVisible(true);
@@ -200,8 +222,14 @@ export default function PartyKhataDetailScreen() {
       setReadOnlyEntry(entry);
       return;
     }
-    const dir: KhataEntryDirection = entry.vType === 'RV' ? 'IN' : 'OUT';
-    const canEdit = dir === 'IN' ? canUpdateReceipt : canUpdatePayment;
+    const dir: KhataEntryDirection =
+      entry.vType === 'JV' ? 'TRANSFER' : entry.vType === 'RV' ? 'IN' : 'OUT';
+    const canEdit =
+      dir === 'TRANSFER'
+        ? canUpdateJournal
+        : dir === 'IN'
+        ? canUpdateReceipt
+        : canUpdatePayment;
     if (!canEdit) {
       setReadOnlyEntry(entry);
       return;
@@ -293,15 +321,20 @@ export default function PartyKhataDetailScreen() {
   const renderEntry = ({ item }: { item: KhataLedgerEntryDto }) => {
     const isRv = item.vType === 'RV';
     const isPv = item.vType === 'PV';
+    const isJv = item.vType === 'JV';
     const tagBg = isRv
       ? Theme.colors.success + '18'
       : isPv
       ? Theme.colors.danger + '18'
+      : isJv
+      ? '#4F46E518'
       : Theme.colors.border;
     const tagColor = isRv
       ? Theme.colors.success
       : isPv
       ? Theme.colors.danger
+      : isJv
+      ? '#4F46E5'
       : Theme.colors.textSecondary;
 
     return (
@@ -318,6 +351,12 @@ export default function PartyKhataDetailScreen() {
               </Text>
             </View>
             <Text style={styles.entryDate}>{dayjs(item.vDate).format('DD MMM YY')}</Text>
+            {(item.attachmentCount ?? 0) > 0 && (
+              <View style={styles.attachBadge}>
+                <Ionicons name="attach" size={12} color={Theme.colors.primary} />
+                <Text style={styles.attachBadgeText}>{item.attachmentCount}</Text>
+              </View>
+            )}
           </View>
           <Text style={styles.entryNote} numberOfLines={2}>
             {item.remarks || item.narration || item.counterpartTitle || item.vType}
@@ -436,7 +475,7 @@ export default function PartyKhataDetailScreen() {
 
       {/* Column Header */}
       <View style={styles.tableHeader}>
-        <Text style={styles.tableHeaderLabel}>ENTRIES (TAP RV/PV TO EDIT)</Text>
+        <Text style={styles.tableHeaderLabel}>ENTRIES (TAP RV/PV/JV TO EDIT)</Text>
         <View style={styles.tableHeaderRight}>
           <Text style={[styles.tableHeaderCol, { color: Theme.colors.danger }]}>OUT / Dr</Text>
           <Text style={[styles.tableHeaderCol, { color: Theme.colors.success }]}>IN / Cr</Text>
@@ -478,14 +517,14 @@ export default function PartyKhataDetailScreen() {
               <Ionicons name="receipt-outline" size={42} color={Theme.colors.textSecondary} />
               <Text style={styles.emptyTitle}>No entries in this period</Text>
               <Text style={styles.emptySub}>
-                Tap IN (You Got) or OUT (You Gave) below to record a transaction.
+                Tap IN, Transfer, or OUT below to record a transaction.
               </Text>
             </View>
           }
         />
       )}
 
-      {/* Sticky Bottom IN / OUT Bar */}
+      {/* Sticky Bottom IN / Transfer / OUT Bar */}
       <View style={styles.bottomBar}>
         <TouchableOpacity
           style={[
@@ -496,8 +535,21 @@ export default function PartyKhataDetailScreen() {
           activeOpacity={0.85}
           onPress={() => handleOpenNewEntry('IN')}
         >
-          <Text style={styles.actionBtnTitle}>+ IN (You Got)</Text>
-          <Text style={styles.actionBtnSub}>Receipt Voucher</Text>
+          <Text style={styles.actionBtnTitle}>+ IN</Text>
+          <Text style={styles.actionBtnSub}>You Got</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[
+            styles.actionBtn,
+            { backgroundColor: '#4F46E5' },
+            !canCreateJournal && styles.actionBtnDisabled,
+          ]}
+          activeOpacity={0.85}
+          onPress={() => handleOpenNewEntry('TRANSFER')}
+        >
+          <Text style={styles.actionBtnTitle}>⇄ Transfer</Text>
+          <Text style={styles.actionBtnSub}>Party to Party</Text>
         </TouchableOpacity>
 
         <TouchableOpacity
@@ -509,12 +561,12 @@ export default function PartyKhataDetailScreen() {
           activeOpacity={0.85}
           onPress={() => handleOpenNewEntry('OUT')}
         >
-          <Text style={styles.actionBtnTitle}>− OUT (You Gave)</Text>
-          <Text style={styles.actionBtnSub}>Payment Voucher</Text>
+          <Text style={styles.actionBtnTitle}>− OUT</Text>
+          <Text style={styles.actionBtnSub}>You Gave</Text>
         </TouchableOpacity>
       </View>
 
-      {/* Fast IN / OUT Sheet */}
+      {/* Fast IN / OUT / Transfer Sheet */}
       <KhataEntrySheet
         visible={sheetVisible}
         direction={sheetDirection}
@@ -523,13 +575,21 @@ export default function PartyKhataDetailScreen() {
         currentBalance={currentBal}
         cashBankAccounts={cashBankAccounts}
         defaultCashBankAccountId={defaultCashBankId}
+        parties={allParties}
         editingEntry={editingEntry}
-        canDelete={sheetDirection === 'IN' ? canDeleteReceipt : canDeletePayment}
+        canDelete={
+          sheetDirection === 'TRANSFER'
+            ? canDeleteJournal
+            : sheetDirection === 'IN'
+            ? canDeleteReceipt
+            : canDeletePayment
+        }
         onClose={() => setSheetVisible(false)}
         onSaved={(selectedCbId) => {
-          setDefaultCashBankId(selectedCbId);
+          if (selectedCbId) setDefaultCashBankId(selectedCbId);
           setSheetVisible(false);
           refreshLedger(false);
+          refreshParties();
         }}
       />
 
@@ -604,7 +664,7 @@ export default function PartyKhataDetailScreen() {
               </Text>
             )}
             <Text style={styles.readOnlyHint}>
-              Non-cash vouchers (Sales, Purchases, Journals) can be edited from Data Entry.
+              Sales and Purchase vouchers can be edited from Data Entry.
             </Text>
             <TouchableOpacity
               style={styles.readOnlyCloseBtn}
@@ -825,6 +885,20 @@ const styles = StyleSheet.create({
   entryDate: {
     fontSize: 11,
     color: Theme.colors.textSecondary,
+  },
+  attachBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 6,
+    backgroundColor: Theme.colors.primary + '14',
+  },
+  attachBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: Theme.colors.primary,
   },
   entryNote: {
     fontSize: 14,
