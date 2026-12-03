@@ -1,10 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   View,
   Text,
   TextInput,
   TouchableOpacity,
   ScrollView,
+  Modal,
+  FlatList,
   StyleSheet,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -20,11 +22,13 @@ export interface PaymentSplitRow {
   reference?: string;
   checkNum?: string;
   checkDate?: string;
+  isPartyTransfer?: boolean;
 }
 
 interface MobileMultiPaymentSectionProps {
   mode: 'sale' | 'purchase';
   netTotal: number;
+  invoicePartyAccountId?: string;
   payments: PaymentSplitRow[];
   onChange: (payments: PaymentSplitRow[]) => void;
   legacyCashAmount?: number;
@@ -34,26 +38,33 @@ interface MobileMultiPaymentSectionProps {
 export const MobileMultiPaymentSection: React.FC<MobileMultiPaymentSectionProps> = ({
   mode,
   netTotal,
+  invoicePartyAccountId,
   payments,
   onChange,
   legacyCashAmount,
   disabled = false,
 }) => {
   const [cashBankAccounts, setCashBankAccounts] = useState<ChartOfAccountHeadDto[]>([]);
+  const [partyAccounts, setPartyAccounts] = useState<ChartOfAccountHeadDto[]>([]);
   const [defaultCashId, setDefaultCashId] = useState<string>('');
   const [hydrated, setHydrated] = useState(false);
   const [expandedRows, setExpandedRows] = useState<Record<number, boolean>>({});
+  const [partyPickerRowIdx, setPartyPickerRowIdx] = useState<number | null>(null);
+  const [partySearch, setPartySearch] = useState('');
 
   const isSale = mode === 'sale';
 
   useEffect(() => {
     let mounted = true;
-    chartOfAccountService
-      .getCashBankAccounts()
-      .then((list) => {
+    Promise.all([
+      chartOfAccountService.getCashBankAccounts(),
+      chartOfAccountService.getCustomerAccounts().catch(() => [] as ChartOfAccountHeadDto[]),
+    ])
+      .then(([list, parties]) => {
         if (!mounted) return;
         const safeList = list || [];
         setCashBankAccounts(safeList);
+        setPartyAccounts(parties || []);
         const cashAcc =
           safeList.find((a) => a.title.toLowerCase().includes('cash in hand')) ||
           safeList.find((a) => a.title.toLowerCase().includes('cash')) ||
@@ -67,6 +78,47 @@ export const MobileMultiPaymentSection: React.FC<MobileMultiPaymentSectionProps>
       mounted = false;
     };
   }, []);
+
+  const cashBankIdSet = useMemo(
+    () => new Set(cashBankAccounts.map((a) => a.account)),
+    [cashBankAccounts]
+  );
+
+  const excludedPartyIds = useMemo(() => {
+    const excluded = new Set<string>();
+    if (!invoicePartyAccountId) return excluded;
+    excluded.add(invoicePartyAccountId);
+    const invParty = partyAccounts.find((p) => p.account === invoicePartyAccountId);
+    const rootId = invParty?.parentCustomerAccountId || invoicePartyAccountId;
+    excluded.add(rootId);
+    partyAccounts.forEach((p) => {
+      if (p.parentCustomerAccountId === rootId) {
+        excluded.add(p.account);
+      }
+    });
+    return excluded;
+  }, [invoicePartyAccountId, partyAccounts]);
+
+  const selectableParties = useMemo(() => {
+    const q = partySearch.trim().toLowerCase();
+    return partyAccounts.filter((p) => {
+      if (excludedPartyIds.has(p.account)) return false;
+      if (!q) return true;
+      return (
+        p.title.toLowerCase().includes(q) ||
+        p.account.toLowerCase().includes(q) ||
+        (p.accountType || '').toLowerCase().includes(q)
+      );
+    });
+  }, [partyAccounts, excludedPartyIds, partySearch]);
+
+  const isRowPartyTransfer = (row: PaymentSplitRow): boolean => {
+    if (row.isPartyTransfer !== undefined) return row.isPartyTransfer;
+    if (row.accountId && cashBankAccounts.length > 0 && !cashBankIdSet.has(row.accountId)) {
+      return true;
+    }
+    return false;
+  };
 
   useEffect(() => {
     if (!defaultCashId) return;
@@ -118,7 +170,15 @@ export const MobileMultiPaymentSection: React.FC<MobileMultiPaymentSectionProps>
       cashBankAccounts[0]?.account ||
       '';
     const rem = Math.max(0, Math.round((netTotal - totalPaid) * 100) / 100);
-    onChange([...payments, { accountId: nextAcc, amount: rem }]);
+    onChange([...payments, { accountId: nextAcc, amount: rem, isPartyTransfer: false }]);
+  };
+
+  const addPartyTransferRow = () => {
+    const rem = Math.max(0, Math.round((netTotal - totalPaid) * 100) / 100);
+    const nextPayments = [...payments, { accountId: '', amount: rem, isPartyTransfer: true }];
+    onChange(nextPayments);
+    setPartySearch('');
+    setPartyPickerRowIdx(nextPayments.length - 1);
   };
 
   const handleFullCash = () => {
@@ -167,12 +227,21 @@ export const MobileMultiPaymentSection: React.FC<MobileMultiPaymentSectionProps>
               <Ionicons name="add" size={13} color={Theme.colors.primary} />
               <Text style={styles.quickPillSplitText}>Split / Bank</Text>
             </TouchableOpacity>
+            <TouchableOpacity style={styles.quickPillParty} onPress={addPartyTransferRow}>
+              <Ionicons name="swap-horizontal" size={13} color="#7C3AED" />
+              <Text style={styles.quickPillPartyText}>Party Transfer</Text>
+            </TouchableOpacity>
           </View>
         )}
       </View>
 
       {/* Payment Rows */}
       {rowsToRender.map((row, idx) => {
+        const isParty = isRowPartyTransfer(row);
+        const selectedParty = isParty
+          ? partyAccounts.find((p) => p.account === row.accountId)
+          : undefined;
+        const isConflict = Boolean(row.accountId) && excludedPartyIds.has(row.accountId);
         const isExpanded = Boolean(
           expandedRows[idx] !== undefined
             ? expandedRows[idx]
@@ -186,48 +255,114 @@ export const MobileMultiPaymentSection: React.FC<MobileMultiPaymentSectionProps>
 
         return (
           <View key={idx} style={styles.paymentRowCard}>
-            {/* Account Horizontal Selector Pills */}
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              style={styles.accountsScroll}
-              contentContainerStyle={styles.accountsScrollContent}
-              keyboardShouldPersistTaps="handled"
-            >
-              {cashBankAccounts.map((acc) => {
-                const selected = acc.account === row.accountId;
-                return (
-                  <TouchableOpacity
-                    key={acc.account}
+            {/* Row Mode Selector: Cash/Bank vs Party Transfer */}
+            {isParty ? (
+              <View style={styles.partyTransferRow}>
+                <TouchableOpacity
+                  style={[
+                    styles.partySelectorBtn,
+                    isConflict && { borderColor: '#DC2626', backgroundColor: '#FEF2F2' },
+                  ]}
+                  onPress={() => {
+                    if (disabled) return;
+                    setPartySearch('');
+                    setPartyPickerRowIdx(idx);
+                  }}
+                  disabled={disabled}
+                >
+                  <View style={styles.partyBadge}>
+                    <Ionicons name="swap-horizontal" size={12} color="#7C3AED" />
+                    <Text style={styles.partyBadgeText}>Party Transfer</Text>
+                  </View>
+                  <Text
                     style={[
-                      styles.accountChip,
-                      selected && styles.accountChipSelected,
+                      styles.partySelectorText,
+                      !selectedParty && { color: Theme.colors.textSecondary },
                     ]}
-                    onPress={() => !disabled && updateRow(idx, { accountId: acc.account })}
-                    disabled={disabled}
+                    numberOfLines={1}
                   >
-                    <Ionicons
-                      name={
-                        acc.title.toLowerCase().includes('cash')
-                          ? 'cash-outline'
-                          : 'business-outline'
-                      }
-                      size={12}
-                      color={selected ? '#FFFFFF' : Theme.colors.textSecondary}
-                    />
-                    <Text
-                      style={[
-                        styles.accountChipText,
-                        selected && styles.accountChipTextSelected,
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {acc.title}
-                    </Text>
+                    {selectedParty
+                      ? selectedParty.title
+                      : isSale
+                      ? 'Tap to select receiving party...'
+                      : 'Tap to select paying party...'}
+                  </Text>
+                  <Ionicons name="chevron-down" size={14} color={Theme.colors.textSecondary} />
+                </TouchableOpacity>
+                {!disabled && (
+                  <TouchableOpacity
+                    style={styles.switchModeBtn}
+                    onPress={() =>
+                      updateRow(idx, {
+                        isPartyTransfer: false,
+                        accountId: defaultCashId || cashBankAccounts[0]?.account || '',
+                      })
+                    }
+                  >
+                    <Text style={styles.switchModeBtnText}>Cash/Bank</Text>
                   </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
+                )}
+              </View>
+            ) : (
+              /* Account Horizontal Selector Pills */
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={styles.accountsScroll}
+                contentContainerStyle={styles.accountsScrollContent}
+                keyboardShouldPersistTaps="handled"
+              >
+                {cashBankAccounts.map((acc) => {
+                  const selected = acc.account === row.accountId;
+                  return (
+                    <TouchableOpacity
+                      key={acc.account}
+                      style={[
+                        styles.accountChip,
+                        selected && styles.accountChipSelected,
+                      ]}
+                      onPress={() =>
+                        !disabled &&
+                        updateRow(idx, { accountId: acc.account, isPartyTransfer: false })
+                      }
+                      disabled={disabled}
+                    >
+                      <Ionicons
+                        name={
+                          acc.title.toLowerCase().includes('cash')
+                            ? 'cash-outline'
+                            : 'business-outline'
+                        }
+                        size={12}
+                        color={selected ? '#FFFFFF' : Theme.colors.textSecondary}
+                      />
+                      <Text
+                        style={[
+                          styles.accountChipText,
+                          selected && styles.accountChipTextSelected,
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {acc.title}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+                {!disabled && (
+                  <TouchableOpacity
+                    style={styles.partyChipSwitch}
+                    onPress={() => {
+                      updateRow(idx, { isPartyTransfer: true, accountId: '' });
+                      setPartySearch('');
+                      setPartyPickerRowIdx(idx);
+                    }}
+                  >
+                    <Ionicons name="swap-horizontal" size={12} color="#7C3AED" />
+                    <Text style={styles.partyChipSwitchText}>Party Transfer</Text>
+                  </TouchableOpacity>
+                )}
+              </ScrollView>
+            )}
 
             {/* Amount Input + Fill Remainder + Expand / Collapse Cheque/Notes + Remove */}
             <View style={styles.amountInputRow}>
@@ -372,6 +507,82 @@ export const MobileMultiPaymentSection: React.FC<MobileMultiPaymentSectionProps>
           </Text>
         </View>
       </View>
+
+      {/* Party Transfer Picker Modal */}
+      <Modal
+        visible={partyPickerRowIdx !== null}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setPartyPickerRowIdx(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalSheet}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>
+                {isSale ? 'Select Receiving Party' : 'Select Paying Party'}
+              </Text>
+              <TouchableOpacity onPress={() => setPartyPickerRowIdx(null)}>
+                <Ionicons name="close" size={22} color={Theme.colors.text} />
+              </TouchableOpacity>
+            </View>
+            <View style={styles.modalSearchBox}>
+              <Ionicons name="search" size={16} color={Theme.colors.textSecondary} />
+              <TextInput
+                style={styles.modalSearchInput}
+                placeholder="Search customer or vendor..."
+                placeholderTextColor={Theme.colors.textSecondary}
+                value={partySearch}
+                onChangeText={setPartySearch}
+                autoFocus
+              />
+            </View>
+            <FlatList
+              data={selectableParties}
+              keyExtractor={(item) => item.account}
+              keyboardShouldPersistTaps="handled"
+              renderItem={({ item }) => {
+                const isVendor = item.accountType?.toLowerCase() === 'vendor';
+                return (
+                  <TouchableOpacity
+                    style={styles.modalPartyItem}
+                    onPress={() => {
+                      if (partyPickerRowIdx !== null) {
+                        updateRow(partyPickerRowIdx, {
+                          accountId: item.account,
+                          isPartyTransfer: true,
+                        });
+                      }
+                      setPartyPickerRowIdx(null);
+                    }}
+                  >
+                    <View
+                      style={[
+                        styles.modalPartyTag,
+                        { backgroundColor: isVendor ? '#FFF7ED' : '#F5F3FF' },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.modalPartyTagText,
+                          { color: isVendor ? '#C2410C' : '#7C3AED' },
+                        ]}
+                      >
+                        {isVendor ? 'Vendor' : 'Customer'}
+                      </Text>
+                    </View>
+                    <Text style={styles.modalPartyTitle} numberOfLines={1}>
+                      {item.title}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              }}
+              ListEmptyComponent={
+                <Text style={styles.modalEmptyText}>No matching parties found.</Text>
+              }
+            />
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 };
@@ -592,5 +803,156 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: Theme.colors.text,
     marginTop: 1,
+  },
+  quickPillParty: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: '#F5F3FF',
+    borderWidth: 1,
+    borderColor: '#C4B5FD',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  quickPillPartyText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#7C3AED',
+  },
+  partyTransferRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 8,
+  },
+  partySelectorBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#F5F3FF',
+    borderWidth: 1,
+    borderColor: '#C4B5FD',
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 7,
+  },
+  partyBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: '#EDE9FE',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  partyBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#7C3AED',
+  },
+  partySelectorText: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: Theme.colors.text,
+  },
+  switchModeBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    borderRadius: 6,
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+  },
+  switchModeBtnText: {
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: Theme.colors.textSecondary,
+  },
+  partyChipSwitch: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#F5F3FF',
+    borderWidth: 1,
+    borderColor: '#C4B5FD',
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  partyChipSwitchText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: '#7C3AED',
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
+    justifyContent: 'flex-end',
+  },
+  modalSheet: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 16,
+    borderTopRightRadius: 16,
+    maxHeight: '75%',
+    padding: 14,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+  },
+  modalTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: Theme.colors.text,
+  },
+  modalSearchBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#F1F5F9',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginBottom: 10,
+  },
+  modalSearchInput: {
+    flex: 1,
+    fontSize: 13.5,
+    color: Theme.colors.text,
+    padding: 0,
+  },
+  modalPartyItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  modalPartyTag: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  modalPartyTagText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+  },
+  modalPartyTitle: {
+    flex: 1,
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: Theme.colors.text,
+  },
+  modalEmptyText: {
+    textAlign: 'center',
+    color: Theme.colors.textSecondary,
+    paddingVertical: 24,
+    fontSize: 13,
   },
 });

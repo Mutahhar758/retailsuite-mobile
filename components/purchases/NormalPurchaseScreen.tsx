@@ -357,6 +357,19 @@ export function NormalPurchaseScreen() {
         secUnit: Number(l.secQty) > 0 && l.secUnit ? l.secUnit : undefined,
       }));
 
+      for (const p of payments) {
+        if (Number(p.amount) > 0) {
+          if (!p.accountId) {
+            Alert.alert('Validation', 'Please select a settlement account or transfer party for every non-zero payment line.');
+            return;
+          }
+          if (p.accountId === supplierAccount) {
+            Alert.alert('Validation', 'Direct party transfer cannot target the same supplier as the purchase bill.');
+            return;
+          }
+        }
+      }
+
       const validPayments = payments
         .filter((p) => p.accountId && Number(p.amount) > 0)
         .map((p, idx) => ({
@@ -812,6 +825,7 @@ export function NormalPurchaseScreen() {
           <MobileMultiPaymentSection
             mode="purchase"
             netTotal={totalAmount}
+            invoicePartyAccountId={supplierAccount}
             payments={payments}
             onChange={setPayments}
             legacyCashAmount={legacyCashPaid}

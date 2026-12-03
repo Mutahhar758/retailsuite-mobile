@@ -9,6 +9,7 @@ export interface ChartOfAccountDto {
 export interface ChartOfAccountHeadDto {
   account: string;
   title: string;
+  accountType?: string;
   customerCategoryId?: string;
   customerCategoryTitle?: string;
   parentCustomerAccountId?: string;
