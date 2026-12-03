@@ -18,6 +18,8 @@ import { Ionicons } from '@expo/vector-icons';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import dayjs from 'dayjs';
 import { Theme } from '../../constants/theme';
+import { VoucherAttachmentsSection } from '../VoucherAttachmentsSection';
+import { useVoucherAttachments } from '../../hooks/useVoucherAttachments';
 import { extractErrorMessage } from '../../services/api';
 import { saleService, SaleLineRequest } from '../../services/saleService';
 import {
@@ -63,6 +65,13 @@ export function WandaSaleScreen() {
   const { voucherNo, mode } = useLocalSearchParams<{ voucherNo: string; mode?: string }>();
   const router = useRouter();
   const isEdit = Boolean(voucherNo && voucherNo !== 'new' && mode !== 'copy');
+  const {
+    attachments,
+    setAttachments,
+    attachmentsLoading,
+    handleRemoveSaved,
+    syncAttachments,
+  } = useVoucherAttachments('SL', voucherNo, isEdit);
 
   const { currentTenantIdentifier, licenses } = useAppStore();
   const currentOrg = licenses.find((l) => l.tenantIdentifier === currentTenantIdentifier);
@@ -526,6 +535,7 @@ export function WandaSaleScreen() {
 
       if (isEdit) {
         await saleService.update(voucherNo!, request);
+        await syncAttachments(voucherNo!, false);
         if (shouldShowReceipt) {
           const receipt = buildReceiptData(`SL-${voucherNo}`, true);
           justSavedRef.current = true;
@@ -538,6 +548,9 @@ export function WandaSaleScreen() {
         }
       } else {
         const createdVoucher = await saleService.create(request);
+        if (createdVoucher) {
+          await syncAttachments(String(createdVoucher), false);
+        }
         if (shouldShowReceipt) {
           const receipt = buildReceiptData(`SL-${createdVoucher}`, false);
           justSavedRef.current = true;
@@ -981,6 +994,15 @@ export function WandaSaleScreen() {
             payments={payments}
             onChange={setPayments}
             legacyCashAmount={legacyCashReceipt}
+          />
+
+          <VoucherAttachmentsSection
+            value={attachments}
+            onChange={setAttachments}
+            onRemoveSaved={handleRemoveSaved}
+            maxFiles={2}
+            disabled={saving}
+            loading={attachmentsLoading}
           />
         </ScrollView>
 

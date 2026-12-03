@@ -27,6 +27,8 @@ import {
 import { narrationService, NarrationDto } from '../../services/narrationService';
 import { InlineSearchSelect, InlineSelectOption } from '../../components/ui/InlineSearchSelect';
 import { useKeyboard } from '../../hooks/useKeyboard';
+import { VoucherAttachmentsSection } from '../../components/VoucherAttachmentsSection';
+import { useVoucherAttachments } from '../../hooks/useVoucherAttachments';
 
 interface EditablePaymentLine extends PaymentLineRequest {
   showCheque?: boolean;
@@ -40,6 +42,13 @@ export default function PaymentFormScreen() {
   }>();
   const router = useRouter();
   const isEdit = Boolean(voucherNo && voucherNo !== 'new' && mode !== 'copy');
+  const {
+    attachments,
+    setAttachments,
+    attachmentsLoading,
+    handleRemoveSaved,
+    syncAttachments,
+  } = useVoucherAttachments('PV', voucherNo, isEdit);
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -247,11 +256,15 @@ export default function PaymentFormScreen() {
 
       if (isEdit) {
         await paymentService.update(voucherNo!, request);
+        await syncAttachments(voucherNo!, false);
         Alert.alert('Success', 'Payment updated successfully.', [
           { text: 'OK', onPress: () => router.back() },
         ]);
       } else {
-        await paymentService.create(request);
+        const createdVoucher = await paymentService.create(request);
+        if (createdVoucher) {
+          await syncAttachments(String(createdVoucher), false);
+        }
         Alert.alert('Success', 'Payment created successfully.', [
           { text: 'OK', onPress: () => router.back() },
         ]);
@@ -655,6 +668,14 @@ export default function PaymentFormScreen() {
                 }}
               />
             )}
+            <VoucherAttachmentsSection
+              value={attachments}
+              onChange={setAttachments}
+              onRemoveSaved={handleRemoveSaved}
+              maxFiles={2}
+              disabled={saving}
+              loading={attachmentsLoading}
+            />
           </View>
         </ScrollView>
 

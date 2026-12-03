@@ -2,7 +2,7 @@ import axios from 'axios';
 import { Platform } from 'react-native';
 import api from './api';
 
-export type AttachableVoucherType = 'RV' | 'PV' | 'JV';
+export type AttachableVoucherType = 'SL' | 'PU' | 'RV' | 'PV' | 'JV';
 
 export interface VoucherAttachmentDto {
   id: number;
@@ -18,6 +18,8 @@ export interface VoucherAttachmentDto {
 }
 
 const ENDPOINT_PREFIX: Record<AttachableVoucherType, string> = {
+  SL: '/api/sales',
+  PU: '/api/purchases',
   RV: '/api/receipts',
   PV: '/api/payments',
   JV: '/api/journalvouchers',

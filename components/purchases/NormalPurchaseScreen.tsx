@@ -18,6 +18,8 @@ import { Ionicons } from '@expo/vector-icons';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import dayjs from 'dayjs';
 import { Theme } from '../../constants/theme';
+import { VoucherAttachmentsSection } from '../VoucherAttachmentsSection';
+import { useVoucherAttachments } from '../../hooks/useVoucherAttachments';
 import { extractErrorMessage } from '../../services/api';
 import { purchaseService, PurchaseLineRequest } from '../../services/purchaseService';
 import {
@@ -52,6 +54,13 @@ export function NormalPurchaseScreen() {
   const { voucherNo, mode } = useLocalSearchParams<{ voucherNo: string; mode?: string }>();
   const router = useRouter();
   const isEdit = Boolean(voucherNo && voucherNo !== 'new' && mode !== 'copy');
+  const {
+    attachments,
+    setAttachments,
+    attachmentsLoading,
+    handleRemoveSaved,
+    syncAttachments,
+  } = useVoucherAttachments('PU', voucherNo, isEdit);
 
   const { currentTenantIdentifier, licenses } = useAppStore();
   const currentOrg = licenses.find((l) => l.tenantIdentifier === currentTenantIdentifier);
@@ -394,11 +403,15 @@ export function NormalPurchaseScreen() {
 
       if (isEdit) {
         await purchaseService.update(voucherNo!, request);
+        await syncAttachments(voucherNo!, false);
         Alert.alert('Success', 'Purchase updated successfully.', [
           { text: 'OK', onPress: () => router.back() },
         ]);
       } else {
-        await purchaseService.create(request);
+        const createdVoucher = await purchaseService.create(request);
+        if (createdVoucher) {
+          await syncAttachments(String(createdVoucher), false);
+        }
         Alert.alert('Success', 'Purchase created successfully.', [
           { text: 'OK', onPress: () => router.back() },
         ]);
@@ -829,6 +842,15 @@ export function NormalPurchaseScreen() {
             payments={payments}
             onChange={setPayments}
             legacyCashAmount={legacyCashPaid}
+          />
+
+          <VoucherAttachmentsSection
+            value={attachments}
+            onChange={setAttachments}
+            onRemoveSaved={handleRemoveSaved}
+            maxFiles={2}
+            disabled={saving}
+            loading={attachmentsLoading}
           />
         </ScrollView>
 
