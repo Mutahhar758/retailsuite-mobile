@@ -46,6 +46,8 @@ export default function TabLayout() {
       p === 'Permissions.MilkComparison.View' ||
       p === 'Permissions.ProfitByCustomer.View' ||
       p === 'Permissions.ProfitByItem.View' ||
+      p === 'Permissions.SaleSummary.View' ||
+      p === 'Permissions.PurchaseSummary.View' ||
       p === 'Permissions.MiscReports.View'
     );
 

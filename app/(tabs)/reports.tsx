@@ -28,6 +28,8 @@ import {
   StockBalanceLine,
   ProfitByCustomerLine,
   ProfitByItemLine,
+  SaleSummaryLine,
+  PurchaseSummaryLine,
 } from '../../services/reportService';
 import { chartOfAccountService, ChartOfAccountHeadDto } from '../../services/chartOfAccountService';
 import { inventoryService, Item } from '../../services/inventoryService';
@@ -51,7 +53,9 @@ export type ReportType =
   | 'customer_recovery'
   | 'milk_comparison'
   | 'profit_by_customer'
-  | 'profit_by_item';
+  | 'profit_by_item'
+  | 'sale_summary'
+  | 'purchase_summary';
 
 interface ReportMeta {
   id: ReportType;
@@ -144,6 +148,26 @@ const ALL_REPORTS: ReportMeta[] = [
     icon: 'pie-chart-outline',
     color: '#0d9488',
     permission: 'Permissions.ProfitByItem.View',
+  },
+  {
+    id: 'sale_summary',
+    title: 'Sale Summary',
+    shortTitle: 'Sale Summary',
+    tagline: 'Day & month-wise sales',
+    category: 'financial',
+    icon: 'bar-chart-outline',
+    color: '#16a34a',
+    permission: 'Permissions.SaleSummary.View',
+  },
+  {
+    id: 'purchase_summary',
+    title: 'Purchase Summary',
+    shortTitle: 'Purchase Summary',
+    tagline: 'Day & month-wise purchases',
+    category: 'financial',
+    icon: 'cart-outline',
+    color: '#4f46e5',
+    permission: 'Permissions.PurchaseSummary.View',
   },
   {
     id: 'stock_balance',
@@ -271,6 +295,8 @@ export default function ReportsScreen() {
         income_summary: 'income_summary',
         profit_by_customer: 'profit_by_customer',
         profit_by_item: 'profit_by_item',
+        sale_summary: 'sale_summary',
+        purchase_summary: 'purchase_summary',
         customer_bill: 'customer_bill',
         customer_recovery: 'customer_recovery',
         customer_balance_recovery: 'customer_recovery',
@@ -378,6 +404,7 @@ export default function ReportsScreen() {
   const [showCostPrice, setShowCostPrice] = useState(false);
   const [customerBillLayout, setCustomerBillLayout] = useState<'Thermal' | 'A4'>('Thermal');
   const [balanceFilter, setBalanceFilter] = useState<'All' | 'OutstandingOnly' | 'ClearedOnly' | 'UnpaidOnly'>('All');
+  const [summaryGroupBy, setSummaryGroupBy] = useState<'day' | 'month'>('day');
 
   // Execution & In-Memory PDF State
   const [pdfModalVisible, setPdfModalVisible] = useState(false);
@@ -597,6 +624,25 @@ export default function ReportsScreen() {
           });
           break;
 
+        case 'sale_summary':
+          filename = `SaleSummary_${summaryGroupBy === 'month' ? 'Monthly' : 'Daily'}_${fromStr}_${toStr}.pdf`;
+          base64 = await reportService.getSaleSummaryPdf({
+            fromDate: fromStr,
+            toDate: toStr,
+            groupBy: summaryGroupBy,
+            customerAccount: activeCustomerId || undefined,
+          });
+          break;
+
+        case 'purchase_summary':
+          filename = `PurchaseSummary_${summaryGroupBy === 'month' ? 'Monthly' : 'Daily'}_${fromStr}_${toStr}.pdf`;
+          base64 = await reportService.getPurchaseSummaryPdf({
+            fromDate: fromStr,
+            toDate: toStr,
+            groupBy: summaryGroupBy,
+          });
+          break;
+
         case 'stock_balance':
           filename = `StockBalance_${fromStr}_${toStr}.pdf`;
           base64 = await reportService.getStockBalancePdf({
@@ -698,6 +744,8 @@ export default function ReportsScreen() {
           income_summary: 'income_summary',
           profit_by_customer: 'profit_by_customer',
           profit_by_item: 'profit_by_item',
+          sale_summary: 'sale_summary',
+          purchase_summary: 'purchase_summary',
           customer_bill: 'customer_bill',
           customer_recovery: 'customer_recovery',
           customer_balance_recovery: 'customer_recovery',
@@ -832,6 +880,23 @@ export default function ReportsScreen() {
             toDate: toStr,
             itemId: activeItemId || undefined,
             categoryId: activeCategoryCode || undefined,
+          });
+          break;
+
+        case 'sale_summary':
+          data = await reportService.getSaleSummary({
+            fromDate: fromStr,
+            toDate: toStr,
+            groupBy: summaryGroupBy,
+            customerAccount: activeCustomerId || undefined,
+          });
+          break;
+
+        case 'purchase_summary':
+          data = await reportService.getPurchaseSummary({
+            fromDate: fromStr,
+            toDate: toStr,
+            groupBy: summaryGroupBy,
           });
           break;
 
@@ -1164,10 +1229,40 @@ export default function ReportsScreen() {
             </View>
           )}
 
+          {/* Inline Grouping Toggle for Sale / Purchase Summary */}
+          {(selectedReportId === 'sale_summary' || selectedReportId === 'purchase_summary') && (
+            <View style={styles.inputGroup}>
+              <Text style={styles.inputLabel}>Summary Grouping</Text>
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                {(['day', 'month'] as const).map((mode) => {
+                  const active = summaryGroupBy === mode;
+                  return (
+                    <TouchableOpacity
+                      key={mode}
+                      onPress={() => setSummaryGroupBy(mode)}
+                      style={{
+                        flex: 1,
+                        paddingVertical: 10,
+                        borderRadius: 10,
+                        alignItems: 'center',
+                        backgroundColor: active ? currentReport.color : '#f1f5f9',
+                      }}
+                    >
+                      <Text style={{ color: active ? '#ffffff' : '#475569', fontWeight: '600', fontSize: 13 }}>
+                        {mode === 'day' ? 'Day-wise' : 'Month-wise'}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+          )}
+
           {/* Inline Customer Picker */}
           {(selectedReportId === 'customer_bill' ||
             selectedReportId === 'customer_recovery' ||
-            selectedReportId === 'profit_by_customer') && (
+            selectedReportId === 'profit_by_customer' ||
+            selectedReportId === 'sale_summary') && (
             <View style={styles.inputGroup}>
               <InlineSearchSelect
                 label={selectedReportId === 'customer_bill' ? 'Customer *' : 'Customer (Leave empty for All)'}
@@ -1491,6 +1586,73 @@ export default function ReportsScreen() {
                         </View>
                       </View>
                     ))}
+                  </>
+                )}
+              </View>
+            )}
+
+            {(activeDataView === 'sale_summary' || activeDataView === 'purchase_summary') && reportData && (
+              <View>
+                <View style={styles.metricGrid}>
+                  <View style={[styles.metricBox, { backgroundColor: '#eef2ff' }]}>
+                    <Text style={styles.metricLabel}>
+                      {activeDataView === 'sale_summary' ? 'Gross Sales' : 'Gross Purchases'}
+                    </Text>
+                    <Text style={[styles.metricValue, { color: '#4338ca' }]}>
+                      Rs. {((activeDataView === 'sale_summary' ? reportData.totalGrossSales : reportData.totalGrossPurchases) || 0).toLocaleString()}
+                    </Text>
+                  </View>
+                  <View style={[styles.metricBox, { backgroundColor: '#fef2f2' }]}>
+                    <Text style={styles.metricLabel}>Returns</Text>
+                    <Text style={[styles.metricValue, { color: '#b91c1c' }]}>
+                      Rs. {(reportData.totalReturnAmount || 0).toLocaleString()}
+                    </Text>
+                  </View>
+                  <View style={[styles.metricBox, { backgroundColor: '#ecfdf5' }]}>
+                    <Text style={styles.metricLabel}>
+                      {activeDataView === 'sale_summary' ? 'Net Sales' : 'Net Purchases'}
+                    </Text>
+                    <Text style={[styles.metricValue, { color: '#047857' }]}>
+                      Rs. {((activeDataView === 'sale_summary' ? reportData.totalNetSales : reportData.totalNetPurchases) || 0).toLocaleString()}
+                    </Text>
+                  </View>
+                  <View style={[styles.metricBox, { backgroundColor: '#f0fdfa' }]}>
+                    <Text style={styles.metricLabel}>
+                      {activeDataView === 'sale_summary' ? 'Cash Received' : 'Cash Paid'}
+                    </Text>
+                    <Text style={[styles.metricValue, { color: '#0f766e' }]}>
+                      Rs. {((activeDataView === 'sale_summary' ? reportData.totalCashReceived : reportData.totalCashPaid) || 0).toLocaleString()}
+                    </Text>
+                  </View>
+                </View>
+
+                {Array.isArray(reportData.lines) && reportData.lines.length > 0 && (
+                  <>
+                    <Text style={[styles.inputLabel, { marginTop: 12, marginBottom: 6 }]}>
+                      {reportData.groupBy === 'month' ? 'Month-wise' : 'Day-wise'} Breakdown ({reportData.lines.length} rows)
+                    </Text>
+                    {reportData.lines.slice(0, 15).map((row: SaleSummaryLine & PurchaseSummaryLine, idx: number) => {
+                      const netVal = activeDataView === 'sale_summary' ? row.netSales : row.netPurchases;
+                      const cashVal = activeDataView === 'sale_summary' ? row.cashReceived : row.cashPaid;
+                      return (
+                        <View key={idx} style={styles.lineItemRow}>
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.lineParticular} numberOfLines={1}>
+                              {row.periodLabel}
+                            </Text>
+                            <Text style={styles.lineSub}>
+                              Inv: {row.invoiceCount} • Ret: {row.returnCount} • Cash: Rs. {(cashVal || 0).toLocaleString()}
+                            </Text>
+                          </View>
+                          <View style={{ alignItems: 'flex-end' }}>
+                            <Text style={{ color: '#047857', fontWeight: '700', fontSize: 13 }}>
+                              Rs. {(netVal || 0).toLocaleString()}
+                            </Text>
+                            <Text style={styles.lineSub}>Bal: Rs. {(row.creditBalance || 0).toLocaleString()}</Text>
+                          </View>
+                        </View>
+                      );
+                    })}
                   </>
                 )}
               </View>
