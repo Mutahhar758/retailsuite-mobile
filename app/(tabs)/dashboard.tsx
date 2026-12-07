@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -7,9 +7,13 @@ import {
   TouchableOpacity,
   Dimensions,
   ActivityIndicator,
-  RefreshControl
+  RefreshControl,
+  Platform,
+  Modal,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import DateTimePicker from '@react-native-community/datetimepicker';
+import dayjs from 'dayjs';
 import { Theme } from '../../constants/theme';
 import { useAuthStore } from '../../store/authStore';
 import Animated, { FadeInDown } from 'react-native-reanimated';
@@ -23,15 +27,41 @@ import {
   ExpenseCategoryDto,
   RecentExpenseDto,
   StockStatusDto,
-  RecentPaymentDto
+  RecentPaymentDto,
+  TrendGranularity,
 } from '../../services/dashboardService';
 import { LineChart } from 'react-native-gifted-charts';
 
 const screenWidth = Dimensions.get('window').width;
 
+type PresetKey = 'today' | '7d' | 'this_month' | '30d' | 'this_year' | 'custom';
+
+const QUICK_PRESETS: { key: Exclude<PresetKey, 'custom'>; label: string; getRange: () => [Date, Date] }[] = [
+  { key: 'today', label: 'Today', getRange: () => [dayjs().toDate(), dayjs().toDate()] },
+  { key: '7d', label: '7D', getRange: () => [dayjs().subtract(6, 'day').toDate(), dayjs().toDate()] },
+  { key: 'this_month', label: 'This Month', getRange: () => [dayjs().startOf('month').toDate(), dayjs().toDate()] },
+  { key: '30d', label: '30D', getRange: () => [dayjs().subtract(29, 'day').toDate(), dayjs().toDate()] },
+  { key: 'this_year', label: 'This Year', getRange: () => [dayjs().startOf('year').toDate(), dayjs().toDate()] },
+];
+
+const formatCompact = (val: number) => {
+  if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(1)}M`;
+  if (val >= 1_000) return `${(val / 1_000).toFixed(0)}k`;
+  return `${Math.round(val)}`;
+};
+
 export default function DashboardScreen() {
   const user = useAuthStore((state) => state.user);
   const router = useRouter();
+
+  const [fromDate, setFromDate] = useState<Date>(() => dayjs().startOf('month').toDate());
+  const [toDate, setToDate] = useState<Date>(() => dayjs().toDate());
+  const [activePreset, setActivePreset] = useState<PresetKey>('this_month');
+  const [filterModalVisible, setFilterModalVisible] = useState(false);
+  const [pickerTarget, setPickerTarget] = useState<'from' | 'to' | null>(null);
+
+  const [salesGranularity, setSalesGranularity] = useState<TrendGranularity>('daily');
+  const [cashFlowGranularity, setCashFlowGranularity] = useState<TrendGranularity>('monthly');
 
   const [stats, setStats] = useState<DashboardStatsDto | null>(null);
   const [salesTrend, setSalesTrend] = useState<SalesTrendDto[]>([]);
@@ -41,9 +71,15 @@ export default function DashboardScreen() {
   const [stockStatus, setStockStatus] = useState<StockStatusDto[]>([]);
   const [recentPayments, setRecentPayments] = useState<RecentPaymentDto[]>([]);
   const [loading, setLoading] = useState(true);
+  const [salesLoading, setSalesLoading] = useState(false);
+  const [cashFlowLoading, setCashFlowLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
-  const fetchData = async () => {
+  const fromDateStr = dayjs(fromDate).format('YYYY-MM-DD');
+  const toDateStr = dayjs(toDate).format('YYYY-MM-DD');
+
+  const fetchAllData = useCallback(async () => {
+    const range = { fromDate: fromDateStr, toDate: toDateStr };
     try {
       const [
         statsData,
@@ -52,15 +88,15 @@ export default function DashboardScreen() {
         expCatData,
         recExpData,
         stockData,
-        paymentsData
+        paymentsData,
       ] = await Promise.all([
-        dashboardService.getStats().catch(() => null),
-        dashboardService.getSalesTrend().catch(() => []),
-        dashboardService.getCashFlowTrend().catch(() => []),
-        dashboardService.getExpensesByCategory().catch(() => []),
-        dashboardService.getRecentExpenses().catch(() => []),
-        dashboardService.getStockStatus().catch(() => []),
-        dashboardService.getRecentPayments().catch(() => [])
+        dashboardService.getStats(range).catch(() => null),
+        dashboardService.getSalesTrend(range, salesGranularity).catch(() => []),
+        dashboardService.getCashFlowTrend(range, cashFlowGranularity).catch(() => []),
+        dashboardService.getExpensesByCategory(range).catch(() => []),
+        dashboardService.getRecentExpenses(range).catch(() => []),
+        dashboardService.getStockStatus(toDateStr).catch(() => []),
+        dashboardService.getRecentPayments(range).catch(() => []),
       ]);
       if (statsData) setStats(statsData);
       setSalesTrend(trendData || []);
@@ -75,15 +111,82 @@ export default function DashboardScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  };
+  }, [fromDateStr, toDateStr, salesGranularity, cashFlowGranularity]);
 
   useEffect(() => {
-    fetchData();
-  }, []);
+    fetchAllData();
+  }, [fromDateStr, toDateStr]);
+
+  // Refetch only sales trend when sales granularity toggles
+  useEffect(() => {
+    if (loading) return;
+    let cancelled = false;
+    setSalesLoading(true);
+    dashboardService
+      .getSalesTrend({ fromDate: fromDateStr, toDate: toDateStr }, salesGranularity)
+      .then((data) => {
+        if (!cancelled) setSalesTrend(data || []);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setSalesLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [salesGranularity]);
+
+  // Refetch only cash & bank flow trend when cash flow granularity toggles
+  useEffect(() => {
+    if (loading) return;
+    let cancelled = false;
+    setCashFlowLoading(true);
+    dashboardService
+      .getCashFlowTrend({ fromDate: fromDateStr, toDate: toDateStr }, cashFlowGranularity)
+      .then((data) => {
+        if (!cancelled) setCashFlowTrend(data || []);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setCashFlowLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [cashFlowGranularity]);
 
   const onRefresh = () => {
     setRefreshing(true);
-    fetchData();
+    fetchAllData();
+  };
+
+  const handlePresetPress = (preset: (typeof QUICK_PRESETS)[number]) => {
+    const [nextFrom, nextTo] = preset.getRange();
+    setActivePreset(preset.key);
+    setFromDate(nextFrom);
+    setToDate(nextTo);
+    setPickerTarget(null);
+    setFilterModalVisible(false);
+  };
+
+  const handleDateChange = (_event: any, selectedDate?: Date) => {
+    if (Platform.OS === 'android') {
+      setPickerTarget(null);
+    }
+    if (!selectedDate) return;
+
+    setActivePreset('custom');
+    if (pickerTarget === 'from') {
+      setFromDate(selectedDate);
+      if (dayjs(selectedDate).isAfter(dayjs(toDate), 'day')) {
+        setToDate(selectedDate);
+      }
+    } else if (pickerTarget === 'to') {
+      setToDate(selectedDate);
+      if (dayjs(selectedDate).isBefore(dayjs(fromDate), 'day')) {
+        setFromDate(selectedDate);
+      }
+    }
   };
 
   const SummaryCard = ({ title, value, icon, color, delay }: any) => (
@@ -96,6 +199,31 @@ export default function DashboardScreen() {
       <Text style={styles.cardTitle}>{title}</Text>
       <Text style={styles.cardValue} adjustsFontSizeToFit numberOfLines={1}>{value}</Text>
     </Animated.View>
+  );
+
+  const GranularityToggle = ({
+    value,
+    onChange,
+  }: {
+    value: TrendGranularity;
+    onChange: (next: TrendGranularity) => void;
+  }) => (
+    <View style={styles.toggleGroup}>
+      {(['daily', 'monthly'] as TrendGranularity[]).map((opt) => {
+        const active = value === opt;
+        return (
+          <TouchableOpacity
+            key={opt}
+            onPress={() => onChange(opt)}
+            style={[styles.toggleBtn, active && styles.toggleBtnActive]}
+          >
+            <Text style={[styles.toggleBtnText, active && styles.toggleBtnTextActive]}>
+              {opt === 'daily' ? 'Daily' : 'Monthly'}
+            </Text>
+          </TouchableOpacity>
+        );
+      })}
+    </View>
   );
 
   if (loading) {
@@ -112,6 +240,19 @@ export default function DashboardScreen() {
 
   const totalExpenseCatSum = expensesByCategory.reduce((acc, e) => acc + (e.value || 0), 0);
 
+  const salesChartData =
+    salesTrend.length > 0
+      ? salesTrend.map((s) => ({
+          value: s.sales,
+          label: salesGranularity === 'daily' ? s.month : s.month.substring(0, 6),
+        }))
+      : [{ value: 0, label: '-' }];
+
+  const compactDateLabel =
+    fromDateStr === toDateStr
+      ? dayjs(fromDate).format('DD MMM')
+      : `${dayjs(fromDate).format('DD MMM')} - ${dayjs(toDate).format('DD MMM')}`;
+
   return (
     <SafeAreaView style={styles.safeArea}>
       <ScrollView
@@ -119,31 +260,142 @@ export default function DashboardScreen() {
         contentContainerStyle={styles.content}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
       >
-        {/* Header Section */}
+        {/* Header Section with Compact Inline Date Filter Pill */}
         <Animated.View entering={FadeInDown.duration(500)} style={styles.header}>
-          <View>
+          <View style={{ flex: 1 }}>
             <Text style={styles.greeting}>Hello, {user?.email?.split('@')[0] || 'Admin'} 👋</Text>
-            <Text style={styles.subtitle}>Here is your business overview today</Text>
+            <TouchableOpacity
+              style={styles.compactFilterPill}
+              onPress={() => setFilterModalVisible(true)}
+              activeOpacity={0.75}
+            >
+              <Ionicons name="calendar-outline" size={13} color={Theme.colors.primary} />
+              <Text style={styles.compactFilterText}>{compactDateLabel}</Text>
+              <Ionicons name="chevron-down" size={13} color={Theme.colors.textSecondary} />
+            </TouchableOpacity>
           </View>
           <TouchableOpacity onPress={() => router.push('/profile')} style={styles.profileBtn}>
             <Ionicons name="person-outline" size={24} color={Theme.colors.primary} />
           </TouchableOpacity>
         </Animated.View>
 
+        {/* Compact Date Range Bottom-Sheet Modal */}
+        <Modal
+          visible={filterModalVisible}
+          transparent
+          animationType="fade"
+          onRequestClose={() => {
+            setPickerTarget(null);
+            setFilterModalVisible(false);
+          }}
+        >
+          <TouchableOpacity
+            style={styles.modalBackdrop}
+            activeOpacity={1}
+            onPress={() => {
+              setPickerTarget(null);
+              setFilterModalVisible(false);
+            }}
+          >
+            <TouchableOpacity activeOpacity={1} style={styles.modalSheet}>
+              <View style={styles.modalHeader}>
+                <Text style={styles.modalTitle}>Select Date Range</Text>
+                <TouchableOpacity
+                  onPress={() => {
+                    setPickerTarget(null);
+                    setFilterModalVisible(false);
+                  }}
+                >
+                  <Ionicons name="close" size={20} color={Theme.colors.textSecondary} />
+                </TouchableOpacity>
+              </View>
+
+              <View style={styles.presetWrap}>
+                {QUICK_PRESETS.map((preset) => {
+                  const isActive = activePreset === preset.key;
+                  return (
+                    <TouchableOpacity
+                      key={preset.key}
+                      onPress={() => handlePresetPress(preset)}
+                      style={[styles.presetChip, isActive && styles.presetChipActive]}
+                    >
+                      <Text style={[styles.presetChipText, isActive && styles.presetChipTextActive]}>
+                        {preset.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <View style={styles.dateRangeRow}>
+                <TouchableOpacity
+                  style={styles.dateChip}
+                  onPress={() => setPickerTarget(pickerTarget === 'from' ? null : 'from')}
+                >
+                  <Ionicons name="calendar-outline" size={15} color={Theme.colors.primary} />
+                  <View>
+                    <Text style={styles.dateChipLabel}>From</Text>
+                    <Text style={styles.dateChipValue}>{dayjs(fromDate).format('DD MMM YYYY')}</Text>
+                  </View>
+                </TouchableOpacity>
+
+                <Ionicons name="arrow-forward" size={14} color={Theme.colors.textSecondary} />
+
+                <TouchableOpacity
+                  style={styles.dateChip}
+                  onPress={() => setPickerTarget(pickerTarget === 'to' ? null : 'to')}
+                >
+                  <Ionicons name="calendar-outline" size={15} color={Theme.colors.primary} />
+                  <View>
+                    <Text style={styles.dateChipLabel}>To</Text>
+                    <Text style={styles.dateChipValue}>{dayjs(toDate).format('DD MMM YYYY')}</Text>
+                  </View>
+                </TouchableOpacity>
+              </View>
+
+              {pickerTarget && (
+                <View style={styles.pickerWrapper}>
+                  <DateTimePicker
+                    value={pickerTarget === 'from' ? fromDate : toDate}
+                    mode="date"
+                    display={Platform.OS === 'ios' ? 'spinner' : 'default'}
+                    onChange={handleDateChange}
+                  />
+                  {Platform.OS === 'ios' && (
+                    <TouchableOpacity style={styles.pickerDoneBtn} onPress={() => setPickerTarget(null)}>
+                      <Text style={styles.pickerDoneText}>Done</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              )}
+
+              <TouchableOpacity
+                style={styles.applyBtn}
+                onPress={() => {
+                  setPickerTarget(null);
+                  setFilterModalVisible(false);
+                }}
+              >
+                <Text style={styles.applyBtnText}>Apply</Text>
+              </TouchableOpacity>
+            </TouchableOpacity>
+          </TouchableOpacity>
+        </Modal>
+
         {/* Top 4 Widgets Grid */}
         <View style={styles.grid}>
           <SummaryCard
-            title="Total Sales (MTD)"
+            title="Total Sales"
             value={stats ? `Rs. ${stats.totalSalesMTD.toLocaleString(undefined, { minimumFractionDigits: 0 })}` : 'Rs. 0'}
             icon="cart-outline" color={Theme.colors.primary} delay={150}
           />
           <SummaryCard
-            title="Cash In (MTD)"
+            title="Cash & Bank In"
             value={stats ? `Rs. ${stats.cashInMTD.toLocaleString(undefined, { minimumFractionDigits: 0 })}` : 'Rs. 0'}
             icon="arrow-down-outline" color={Theme.colors.success} delay={250}
           />
           <SummaryCard
-            title="Cash Out (MTD)"
+            title="Cash & Bank Out"
             value={stats ? `Rs. ${stats.cashOutMTD.toLocaleString(undefined, { minimumFractionDigits: 0 })}` : 'Rs. 0'}
             icon="arrow-up-outline" color={Theme.colors.danger} delay={350}
           />
@@ -191,85 +443,103 @@ export default function DashboardScreen() {
 
         {/* Sales Trend Graph */}
         <Animated.View entering={FadeInDown.delay(550).duration(500)} style={styles.chartSection}>
-          <Text style={styles.sectionTitle}>Sales Trend (Last 7 Months)</Text>
-          <LineChart
-            data={salesTrend.length > 0 ? salesTrend.map(s => ({ value: s.sales, label: s.month.substring(0, 3) })) : [{ value: 0, label: 'Jan' }]}
-            width={screenWidth - Theme.spacing.md * 2 - 80}
-            height={200}
-            thickness={3}
-            color={Theme.colors.primary}
-            dataPointsColor={Theme.colors.primary}
-            dataPointsRadius={4}
-            startFillColor={Theme.colors.primary}
-            endFillColor={Theme.colors.white}
-            startOpacity={0.2}
-            endOpacity={0.0}
-            areaChart
-            yAxisLabelWidth={45}
-            yAxisTextStyle={{ color: Theme.colors.textSecondary, fontSize: 10 }}
-            xAxisLabelTextStyle={{ color: Theme.colors.textSecondary, fontSize: 10 }}
-            formatYLabel={(label) => {
-              const val = parseInt(label);
-              if (val >= 1000000) return (val / 1000000).toFixed(1) + 'M';
-              if (val >= 1000) return (val / 1000).toFixed(0) + 'K';
-              return label;
-            }}
-            rulesColor={Theme.colors.border}
-            yAxisColor={Theme.colors.border}
-            xAxisColor={Theme.colors.border}
-            isAnimated
-          />
+          <View style={styles.sectionHeaderRow}>
+            <Text style={styles.sectionTitleInline}>Sales Trend</Text>
+            <GranularityToggle value={salesGranularity} onChange={setSalesGranularity} />
+          </View>
+          {salesLoading ? (
+            <View style={{ height: 200, justifyContent: 'center', alignItems: 'center' }}>
+              <ActivityIndicator size="small" color={Theme.colors.primary} />
+            </View>
+          ) : (
+            <LineChart
+              data={salesChartData}
+              width={screenWidth - Theme.spacing.md * 2 - 80}
+              height={200}
+              spacing={salesGranularity === 'daily' ? 46 : 44}
+              thickness={3}
+              color={Theme.colors.primary}
+              dataPointsColor={Theme.colors.primary}
+              dataPointsRadius={4}
+              startFillColor={Theme.colors.primary}
+              endFillColor={Theme.colors.white}
+              startOpacity={0.2}
+              endOpacity={0.0}
+              areaChart
+              yAxisLabelWidth={45}
+              yAxisTextStyle={{ color: Theme.colors.textSecondary, fontSize: 10 }}
+              xAxisLabelTextStyle={{ color: Theme.colors.textSecondary, fontSize: 9 }}
+              formatYLabel={(label) => {
+                const val = parseInt(label, 10);
+                if (isNaN(val)) return label;
+                if (val >= 1000000) return (val / 1000000).toFixed(1) + 'M';
+                if (val >= 1000) return (val / 1000).toFixed(0) + 'K';
+                return label;
+              }}
+              rulesColor={Theme.colors.border}
+              yAxisColor={Theme.colors.border}
+              xAxisColor={Theme.colors.border}
+              isAnimated
+            />
+          )}
         </Animated.View>
 
-        {/* Cash Flow Trend Section */}
+        {/* Cash & Bank Flow Trend Section */}
         {cashFlowTrend.length > 0 && (
           <Animated.View entering={FadeInDown.delay(600).duration(500)} style={styles.section}>
             <View style={styles.sectionHeaderRow}>
-              <Text style={styles.sectionTitleInline}>Cash Flow Trend (In vs Out)</Text>
-              <View style={{ flexDirection: 'row', gap: 10 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                  <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: Theme.colors.success }} />
-                  <Text style={{ fontSize: 11, color: Theme.colors.textSecondary }}>In</Text>
-                </View>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                  <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: Theme.colors.danger }} />
-                  <Text style={{ fontSize: 11, color: Theme.colors.textSecondary }}>Out</Text>
-                </View>
+              <Text style={styles.sectionTitleInline}>Cash &amp; Bank Flow</Text>
+              <GranularityToggle value={cashFlowGranularity} onChange={setCashFlowGranularity} />
+            </View>
+            <View style={{ flexDirection: 'row', gap: 12, marginBottom: 10 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: Theme.colors.success }} />
+                <Text style={{ fontSize: 11, color: Theme.colors.textSecondary }}>Cash &amp; Bank In</Text>
+              </View>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: Theme.colors.danger }} />
+                <Text style={{ fontSize: 11, color: Theme.colors.textSecondary }}>Cash &amp; Bank Out</Text>
               </View>
             </View>
-            {cashFlowTrend.slice(-6).map((cf, idx) => {
-              const maxVal = Math.max(cf.cashIn || 0, cf.cashOut || 0, 1);
-              const inPct = Math.min(100, Math.round(((cf.cashIn || 0) / maxVal) * 100));
-              const outPct = Math.min(100, Math.round(((cf.cashOut || 0) / maxVal) * 100));
-              return (
-                <View key={`${cf.month}_${idx}`} style={styles.cfRow}>
-                  <Text style={styles.cfMonth}>{cf.month.substring(0, 3)}</Text>
-                  <View style={{ flex: 1, gap: 4 }}>
-                    <View style={styles.cfBarTrack}>
-                      <View style={[styles.cfBarFill, { width: `${inPct}%`, backgroundColor: Theme.colors.success }]} />
+            {cashFlowLoading ? (
+              <View style={{ height: 120, justifyContent: 'center', alignItems: 'center' }}>
+                <ActivityIndicator size="small" color={Theme.colors.primary} />
+              </View>
+            ) : (
+              cashFlowTrend.slice(-7).map((cf, idx) => {
+                const maxVal = Math.max(cf.cashIn || 0, cf.cashOut || 0, 1);
+                const inPct = Math.min(100, Math.round(((cf.cashIn || 0) / maxVal) * 100));
+                const outPct = Math.min(100, Math.round(((cf.cashOut || 0) / maxVal) * 100));
+                return (
+                  <View key={`${cf.month}_${idx}`} style={styles.cfRow}>
+                    <Text style={styles.cfMonth} numberOfLines={1}>{cf.month}</Text>
+                    <View style={{ flex: 1, gap: 4 }}>
+                      <View style={styles.cfBarTrack}>
+                        <View style={[styles.cfBarFill, { width: `${inPct}%`, backgroundColor: Theme.colors.success }]} />
+                      </View>
+                      <View style={styles.cfBarTrack}>
+                        <View style={[styles.cfBarFill, { width: `${outPct}%`, backgroundColor: Theme.colors.danger }]} />
+                      </View>
                     </View>
-                    <View style={styles.cfBarTrack}>
-                      <View style={[styles.cfBarFill, { width: `${outPct}%`, backgroundColor: Theme.colors.danger }]} />
+                    <View style={styles.cfValues}>
+                      <Text style={[styles.cfValText, { color: Theme.colors.success }]}>
+                        +{formatCompact(cf.cashIn || 0)}
+                      </Text>
+                      <Text style={[styles.cfValText, { color: Theme.colors.danger }]}>
+                        -{formatCompact(cf.cashOut || 0)}
+                      </Text>
                     </View>
                   </View>
-                  <View style={styles.cfValues}>
-                    <Text style={[styles.cfValText, { color: Theme.colors.success }]}>
-                      +{((cf.cashIn || 0) / 1000).toFixed(0)}k
-                    </Text>
-                    <Text style={[styles.cfValText, { color: Theme.colors.danger }]}>
-                      -{((cf.cashOut || 0) / 1000).toFixed(0)}k
-                    </Text>
-                  </View>
-                </View>
-              );
-            })}
+                );
+              })
+            )}
           </Animated.View>
         )}
 
         {/* Expenses by Category & Recent Expenses */}
         {(expensesByCategory.length > 0 || recentExpenses.length > 0) && (
           <Animated.View entering={FadeInDown.delay(650).duration(500)} style={styles.section}>
-            <Text style={styles.sectionTitle}>Expenses Breakdown (MTD)</Text>
+            <Text style={styles.sectionTitle}>Expenses Breakdown</Text>
             {expensesByCategory.slice(0, 5).map((exp, idx) => {
               const pct = totalExpenseCatSum > 0 ? Math.round((exp.value / totalExpenseCatSum) * 100) : 0;
               return (
@@ -304,19 +574,19 @@ export default function DashboardScreen() {
           </Animated.View>
         )}
 
-        {/* Recent Payments Section */}
+        {/* Recent Cash & Bank Transactions Section */}
         <Animated.View entering={FadeInDown.delay(700).duration(500)} style={styles.section}>
           <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>Recent Transactions</Text>
+            <Text style={styles.sectionTitle}>Recent Cash &amp; Bank Transactions</Text>
           </View>
 
           {recentPayments.length === 0 ? (
-            <Text style={styles.emptyText}>No recent payments found.</Text>
+            <Text style={styles.emptyText}>No transactions found for this period.</Text>
           ) : (
             recentPayments.map((payment, index) => (
               <View key={`${payment.id}_${index}`} style={styles.activityItem}>
                 <View style={[styles.iconContainer, { backgroundColor: payment.type === 'In' ? Theme.colors.success + '20' : Theme.colors.danger + '20' }]}>
-                  <Ionicons name={payment.type === 'In' ? "arrow-down-outline" : "arrow-up-outline"} size={20} color={payment.type === 'In' ? Theme.colors.success : Theme.colors.danger} />
+                  <Ionicons name={payment.type === 'In' ? 'arrow-down-outline' : 'arrow-up-outline'} size={20} color={payment.type === 'In' ? Theme.colors.success : Theme.colors.danger} />
                 </View>
                 <View style={styles.activityContent}>
                   <Text style={styles.activityTitle} numberOfLines={1}>{payment.party || 'Unknown'}</Text>
@@ -358,7 +628,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: Theme.spacing.lg,
+    marginBottom: Theme.spacing.md,
     marginTop: Theme.spacing.sm,
   },
   greeting: {
@@ -375,6 +645,153 @@ const styles = StyleSheet.create({
     padding: Theme.spacing.sm,
     borderRadius: Theme.radii.round,
     ...Theme.shadows.sm,
+  },
+  compactFilterPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 5,
+    backgroundColor: Theme.colors.white,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: Theme.colors.border,
+    marginTop: 2,
+  },
+  compactFilterText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: Theme.colors.text,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.35)',
+    justifyContent: 'flex-end',
+  },
+  modalSheet: {
+    backgroundColor: Theme.colors.white,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    padding: 18,
+    paddingBottom: 28,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 14,
+  },
+  modalTitle: {
+    ...Theme.typography.h3,
+    color: Theme.colors.text,
+  },
+  presetWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 14,
+  },
+  applyBtn: {
+    marginTop: 14,
+    backgroundColor: Theme.colors.primary,
+    borderRadius: 10,
+    paddingVertical: 10,
+    alignItems: 'center',
+  },
+  applyBtnText: {
+    color: Theme.colors.white,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  presetChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 16,
+    backgroundColor: Theme.colors.background,
+    borderWidth: 1,
+    borderColor: Theme.colors.border,
+  },
+  presetChipActive: {
+    backgroundColor: Theme.colors.primary,
+    borderColor: Theme.colors.primary,
+  },
+  presetChipText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: Theme.colors.textSecondary,
+  },
+  presetChipTextActive: {
+    color: Theme.colors.white,
+  },
+  dateRangeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  dateChip: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: Theme.colors.background,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderWidth: 1,
+    borderColor: Theme.colors.border,
+  },
+  dateChipLabel: {
+    fontSize: 10,
+    color: Theme.colors.textSecondary,
+  },
+  dateChipValue: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: Theme.colors.text,
+  },
+  pickerWrapper: {
+    marginTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: Theme.colors.border,
+    paddingTop: 8,
+  },
+  pickerDoneBtn: {
+    alignSelf: 'flex-end',
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    backgroundColor: Theme.colors.primary,
+    borderRadius: 8,
+  },
+  pickerDoneText: {
+    color: Theme.colors.white,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  toggleGroup: {
+    flexDirection: 'row',
+    backgroundColor: Theme.colors.background,
+    borderRadius: 8,
+    padding: 2,
+    borderWidth: 1,
+    borderColor: Theme.colors.border,
+  },
+  toggleBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 6,
+  },
+  toggleBtnActive: {
+    backgroundColor: Theme.colors.primary,
+  },
+  toggleBtnText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: Theme.colors.textSecondary,
+  },
+  toggleBtnTextActive: {
+    color: Theme.colors.white,
   },
   grid: {
     flexDirection: 'row',
@@ -493,8 +910,8 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   cfMonth: {
-    width: 34,
-    fontSize: 12,
+    width: 48,
+    fontSize: 11,
     fontWeight: '700',
     color: Theme.colors.textSecondary,
   },
