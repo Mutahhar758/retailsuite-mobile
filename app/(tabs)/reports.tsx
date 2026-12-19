@@ -50,6 +50,7 @@ export type ReportType =
   | 'stock_balance'
   | 'item_ledger'
   | 'customer_bill'
+  | 'vendor_bill'
   | 'customer_recovery'
   | 'milk_comparison'
   | 'profit_by_customer'
@@ -200,6 +201,16 @@ const ALL_REPORTS: ReportMeta[] = [
     permission: 'Permissions.CustomerBill.View',
   },
   {
+    id: 'vendor_bill',
+    title: 'Vendor Bill',
+    shortTitle: 'Vendor Bill',
+    tagline: 'Vendor statement',
+    category: 'commercial',
+    icon: 'receipt-outline',
+    color: '#d97706',
+    permission: 'Permissions.VendorBill.View',
+  },
+  {
     id: 'customer_recovery',
     title: 'Customer Balance & Recovery',
     shortTitle: 'Balance Recovery',
@@ -253,6 +264,14 @@ export default function ReportsScreen() {
             tagline: IsWandaFeature ? 'Feed & bags statement' : 'Customer sales statement',
           };
         }
+        if (r.id === 'vendor_bill') {
+          return {
+            ...r,
+            title: 'Vendor Bill',
+            shortTitle: 'Vendor Bill',
+            tagline: IsWandaFeature ? 'Feed & bags vendor bill' : 'Vendor purchase statement',
+          };
+        }
         return r;
       });
   }, [permissions, user, IsWandaFeature]);
@@ -272,6 +291,8 @@ export default function ReportsScreen() {
     controlAccountId?: string;
     customer?: string;
     customerId?: string;
+    vendor?: string;
+    vendorId?: string;
     item?: string;
     itemId?: string;
     t?: string;
@@ -298,6 +319,9 @@ export default function ReportsScreen() {
         sale_summary: 'sale_summary',
         purchase_summary: 'purchase_summary',
         customer_bill: 'customer_bill',
+        wanda_customer_bill: 'customer_bill',
+        vendor_bill: 'vendor_bill',
+        wanda_vendor_bill: 'vendor_bill',
         customer_recovery: 'customer_recovery',
         customer_balance_recovery: 'customer_recovery',
         milk_comparison: 'milk_comparison',
@@ -326,9 +350,13 @@ export default function ReportsScreen() {
       const acc = routeParams.accountId || routeParams.account || '';
       setSelectedAccountId(acc);
       setSelectedCustomerId(acc);
+      setSelectedVendorId(acc);
     }
     if (routeParams.customerId || routeParams.customer) {
       setSelectedCustomerId(routeParams.customerId || routeParams.customer || '');
+    }
+    if (routeParams.vendorId || routeParams.vendor) {
+      setSelectedVendorId(routeParams.vendorId || routeParams.vendor || '');
     }
     if (routeParams.itemId || routeParams.item) {
       setSelectedItemId(routeParams.itemId || routeParams.item || '');
@@ -342,6 +370,8 @@ export default function ReportsScreen() {
     routeParams.accountId,
     routeParams.customer,
     routeParams.customerId,
+    routeParams.vendor,
+    routeParams.vendorId,
     routeParams.item,
     routeParams.itemId,
   ]);
@@ -388,6 +418,7 @@ export default function ReportsScreen() {
   const [detailAccounts, setDetailAccounts] = useState<ChartOfAccountHeadDto[]>([]);
   const [controlAccounts, setControlAccounts] = useState<ChartOfAccountHeadDto[]>([]);
   const [customerAccounts, setCustomerAccounts] = useState<ChartOfAccountHeadDto[]>([]);
+  const [vendorAccounts, setVendorAccounts] = useState<ChartOfAccountHeadDto[]>([]);
   const [items, setItems] = useState<Item[]>([]);
   const [categories, setCategories] = useState<ItemCategoryDto[]>([]);
 
@@ -395,6 +426,7 @@ export default function ReportsScreen() {
   const [selectedAccountId, setSelectedAccountId] = useState<string>('');
   const [selectedControlAccountId, setSelectedControlAccountId] = useState<string>('');
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>('');
+  const [selectedVendorId, setSelectedVendorId] = useState<string>('');
   const [selectedItemId, setSelectedItemId] = useState<string>('');
   const [selectedCategoryCode, setSelectedCategoryCode] = useState<string>('');
 
@@ -403,6 +435,7 @@ export default function ReportsScreen() {
   const [lowStockOnly, setLowStockOnly] = useState(false);
   const [showCostPrice, setShowCostPrice] = useState(false);
   const [customerBillLayout, setCustomerBillLayout] = useState<'Thermal' | 'A4'>('Thermal');
+  const [currentBillOnly, setCurrentBillOnly] = useState(false);
   const [balanceFilter, setBalanceFilter] = useState<'All' | 'OutstandingOnly' | 'ClearedOnly' | 'UnpaidOnly'>('All');
   const [summaryGroupBy, setSummaryGroupBy] = useState<'day' | 'month'>('day');
 
@@ -423,9 +456,10 @@ export default function ReportsScreen() {
   useEffect(() => {
     const loadLookups = async () => {
       try {
-        const [allAccounts, customersRes, itemsRes, categoriesRes, defaultFormatSetting] = await Promise.all([
+        const [allAccounts, customersRes, vendorsRes, itemsRes, categoriesRes, defaultFormatSetting] = await Promise.all([
           chartOfAccountService.getActiveAccounts(),
           chartOfAccountService.getCustomerAccounts(),
+          chartOfAccountService.getSupplierAccounts().catch(() => []),
           inventoryService.getItemsLookup(),
           itemCategoryService.getActiveItemCategoriesLookup(),
           settingService.getSettingByKey('Bill.DefaultFormat').catch(() => null),
@@ -446,12 +480,14 @@ export default function ReportsScreen() {
         setDetailAccounts(details);
         setControlAccounts(controls);
         setCustomerAccounts(customersRes || []);
+        setVendorAccounts(vendorsRes || []);
         setItems(itemsRes || []);
         setCategories(categoriesRes || []);
 
         if (details.length > 0) setSelectedAccountId(details[0].account);
         if (controls.length > 0) setSelectedControlAccountId(controls[0].account);
         if (customersRes && customersRes.length > 0) setSelectedCustomerId(customersRes[0].account);
+        if (vendorsRes && vendorsRes.length > 0) setSelectedVendorId(vendorsRes[0].account);
 
         if (itemsRes && itemsRes.length > 0) {
           setSelectedItemId(itemsRes[0].id);
@@ -530,6 +566,10 @@ export default function ReportsScreen() {
     const activeCustomerId: string =
       (isOverrideObj && override.customerId) ||
       selectedCustomerId;
+
+    const activeVendorId: string =
+      (isOverrideObj && override.vendorId) ||
+      selectedVendorId;
 
     const activeItemId: string =
       (isOverrideObj && override.itemId) ||
@@ -667,8 +707,9 @@ export default function ReportsScreen() {
         case 'customer_bill': {
           const billCust = activeCustomerId || (customerAccounts.length > 0 ? customerAccounts[0].account : '');
           if (!billCust) throw new Error('Please select a customer.');
+          const curSuffix = IsWandaFeature && currentBillOnly ? '_CurrentOnly' : '';
           filename = IsWandaFeature
-            ? `WandaCustomerBill_${billCust}_${fromStr}_${toStr}.pdf`
+            ? `WandaCustomerBill_${billCust}_${fromStr}_${toStr}${curSuffix}.pdf`
             : `CustomerBill_${billCust}_${fromStr}_${toStr}.pdf`;
           base64 = IsWandaFeature
             ? await reportService.getWandaCustomerBillPdf({
@@ -677,11 +718,38 @@ export default function ReportsScreen() {
                 account: billCust,
                 dateBasis,
                 layout: customerBillLayout,
+                withoutBalance: currentBillOnly,
               })
             : await reportService.getCustomerBillPdf({
                 fromDate: fromStr,
                 toDate: toStr,
                 account: billCust,
+                dateBasis,
+                layout: customerBillLayout,
+              });
+          break;
+        }
+
+        case 'vendor_bill': {
+          const billVend = activeVendorId || (vendorAccounts.length > 0 ? vendorAccounts[0].account : '');
+          if (!billVend) throw new Error('Please select a vendor.');
+          const curSuffix = IsWandaFeature && currentBillOnly ? '_CurrentOnly' : '';
+          filename = IsWandaFeature
+            ? `WandaVendorBill_${billVend}_${fromStr}_${toStr}${curSuffix}.pdf`
+            : `VendorBill_${billVend}_${fromStr}_${toStr}.pdf`;
+          base64 = IsWandaFeature
+            ? await reportService.getWandaVendorBillPdf({
+                fromDate: fromStr,
+                toDate: toStr,
+                account: billVend,
+                dateBasis,
+                layout: customerBillLayout,
+                withoutBalance: currentBillOnly,
+              })
+            : await reportService.getVendorBillPdf({
+                fromDate: fromStr,
+                toDate: toStr,
+                account: billVend,
                 dateBasis,
                 layout: customerBillLayout,
               });
@@ -747,6 +815,9 @@ export default function ReportsScreen() {
           sale_summary: 'sale_summary',
           purchase_summary: 'purchase_summary',
           customer_bill: 'customer_bill',
+          wanda_customer_bill: 'customer_bill',
+          vendor_bill: 'vendor_bill',
+          wanda_vendor_bill: 'vendor_bill',
           customer_recovery: 'customer_recovery',
           customer_balance_recovery: 'customer_recovery',
           milk_comparison: 'milk_comparison',
@@ -759,6 +830,7 @@ export default function ReportsScreen() {
         const targetAcc = routeParams.accountId || routeParams.account || selectedAccountId;
         const targetControlAcc = routeParams.controlAccountId || selectedControlAccountId;
         const targetCust = routeParams.customerId || routeParams.customer || routeParams.account || selectedCustomerId;
+        const targetVend = routeParams.vendorId || routeParams.vendor || routeParams.account || selectedVendorId;
         const targetItem = routeParams.itemId || routeParams.item || selectedItemId;
 
         setSelectedReportId(targetReportId);
@@ -770,6 +842,7 @@ export default function ReportsScreen() {
             accountId: targetAcc,
             controlAccountId: targetControlAcc,
             customerId: targetCust,
+            vendorId: targetVend,
             itemId: targetItem,
           });
         }, 150);
@@ -789,12 +862,15 @@ export default function ReportsScreen() {
     routeParams.controlAccountId,
     routeParams.customer,
     routeParams.customerId,
+    routeParams.vendor,
+    routeParams.vendorId,
     routeParams.item,
     routeParams.itemId,
     routeParams.t,
     selectedAccountId,
     selectedControlAccountId,
     selectedCustomerId,
+    selectedVendorId,
     selectedItemId,
     detailAccounts,
   ]);
@@ -941,6 +1017,25 @@ export default function ReportsScreen() {
           break;
         }
 
+        case 'vendor_bill': {
+          const vendTarget = selectedVendorId || (vendorAccounts.length > 0 ? vendorAccounts[0].account : '');
+          if (!vendTarget) throw new Error('Please select a vendor.');
+          data = IsWandaFeature
+            ? await reportService.getWandaVendorBill({
+                fromDate: fromStr,
+                toDate: toStr,
+                account: vendTarget,
+                dateBasis,
+              })
+            : await reportService.getVendorBill({
+                fromDate: fromStr,
+                toDate: toStr,
+                account: vendTarget,
+                dateBasis,
+              });
+          break;
+        }
+
         case 'customer_recovery':
           data = await reportService.getCustomerBalanceRecovery({
             fromDate: fromStr,
@@ -989,6 +1084,12 @@ export default function ReportsScreen() {
     label: c.title,
     subtitle: c.account
   })), [customerAccounts]);
+
+  const vendorAccountOptions = useMemo(() => vendorAccounts.map(v => ({
+    value: v.account,
+    label: v.title,
+    subtitle: v.account
+  })), [vendorAccounts]);
 
   const itemOptions = useMemo(() => items.map(i => ({
     value: i.id,
@@ -1276,6 +1377,21 @@ export default function ReportsScreen() {
             </View>
           )}
 
+          {/* Inline Vendor Picker */}
+          {selectedReportId === 'vendor_bill' && (
+            <View style={styles.inputGroup}>
+              <InlineSearchSelect
+                label="Vendor / Supplier *"
+                options={vendorAccountOptions}
+                value={selectedVendorId}
+                onSelect={setSelectedVendorId}
+                placeholder="Select Vendor..."
+                icon="storefront-outline"
+                clearable={false}
+              />
+            </View>
+          )}
+
           {/* Inline Stock Balance / Profit by Item Category Picker */}
           {(selectedReportId === 'stock_balance' || selectedReportId === 'profit_by_item') && (
             <View style={styles.inputGroup}>
@@ -1312,6 +1428,7 @@ export default function ReportsScreen() {
           {(selectedReportId === 'account_statement' ||
             selectedReportId === 'account_statement_due' ||
             selectedReportId === 'customer_bill' ||
+            selectedReportId === 'vendor_bill' ||
             selectedReportId === 'customer_recovery') && (
             <View style={styles.inputGroup}>
               <Text style={styles.inputLabel}>Date Basis</Text>
@@ -1333,6 +1450,24 @@ export default function ReportsScreen() {
                   </Text>
                 </TouchableOpacity>
               </View>
+            </View>
+          )}
+
+          {/* Wanda Current Bill Only (Without Balance) Toggle */}
+          {IsWandaFeature && (selectedReportId === 'customer_bill' || selectedReportId === 'vendor_bill') && (
+            <View style={[styles.switchRow, { marginBottom: 10 }]}>
+              <View style={{ flex: 1, paddingRight: 8 }}>
+                <Text style={styles.switchTitle}>Current Bill Only (Without Balance)</Text>
+                <Text style={{ fontSize: 11, color: '#64748b', marginTop: 1 }}>
+                  Hide previous balance, receipts/payments & closing balance
+                </Text>
+              </View>
+              <Switch
+                value={currentBillOnly}
+                onValueChange={setCurrentBillOnly}
+                trackColor={{ false: '#cbd5e1', true: '#f59e0b' }}
+                thumbColor={currentBillOnly ? '#d97706' : '#f8fafc'}
+              />
             </View>
           )}
 
@@ -1717,25 +1852,82 @@ export default function ReportsScreen() {
 
             {activeDataView === 'customer_bill' && reportData?.summary && (
               <View>
-                <View style={styles.metricGrid}>
-                  <View style={[styles.metricBox, { backgroundColor: '#f8fafc' }]}>
-                    <Text style={styles.metricLabel}>Previous</Text>
-                    <Text style={styles.metricValue}>Rs. {reportData.summary.previousBalance.toLocaleString()}</Text>
+                {IsWandaFeature && currentBillOnly ? (
+                  <View style={styles.metricGrid}>
+                    <View style={[styles.metricBox, { backgroundColor: '#eef2ff', width: '100%' }]}>
+                      <Text style={styles.metricLabel}>Current Bill</Text>
+                      <Text style={[styles.metricValue, { color: '#4338ca' }]}>
+                        Rs. {(reportData.summary.totalBill ?? reportData.summary.totalSales ?? reportData.lines?.reduce((acc: number, l: any) => acc + (l.amount || 0), 0) ?? 0).toLocaleString()}
+                      </Text>
+                    </View>
                   </View>
-                  <View style={[styles.metricBox, { backgroundColor: '#ecfdf5' }]}>
-                    <Text style={styles.metricLabel}>Payments</Text>
-                    <Text style={[styles.metricValue, { color: '#047857' }]}>Rs. {reportData.summary.payment.toLocaleString()}</Text>
+                ) : (
+                  <View style={styles.metricGrid}>
+                    <View style={[styles.metricBox, { backgroundColor: '#f8fafc' }]}>
+                      <Text style={styles.metricLabel}>Previous</Text>
+                      <Text style={styles.metricValue}>Rs. {reportData.summary.previousBalance.toLocaleString()}</Text>
+                    </View>
+                    <View style={[styles.metricBox, { backgroundColor: '#ecfdf5' }]}>
+                      <Text style={styles.metricLabel}>Payments</Text>
+                      <Text style={[styles.metricValue, { color: '#047857' }]}>Rs. {reportData.summary.payment.toLocaleString()}</Text>
+                    </View>
+                    <View style={[styles.metricBox, { backgroundColor: '#eef2ff', width: '100%', marginTop: 6 }]}>
+                      <Text style={styles.metricLabel}>Net Balance</Text>
+                      <Text style={[styles.metricValue, { color: '#4338ca' }]}>Rs. {reportData.summary.balance.toLocaleString()}</Text>
+                    </View>
                   </View>
-                  <View style={[styles.metricBox, { backgroundColor: '#eef2ff', width: '100%', marginTop: 6 }]}>
-                    <Text style={styles.metricLabel}>Net Balance</Text>
-                    <Text style={[styles.metricValue, { color: '#4338ca' }]}>Rs. {reportData.summary.balance.toLocaleString()}</Text>
-                  </View>
-                </View>
-                {IsWandaFeature && reportData?.isSubAccount && reportData?.linkedMainAccountTitle && (
+                )}
+                {IsWandaFeature && !currentBillOnly && reportData?.isSubAccount && reportData?.linkedMainAccountTitle && (
                   <View style={{ backgroundColor: '#f0fdf4', padding: 8, borderRadius: 8, marginTop: 6, borderWidth: 1, borderColor: '#bbf7d0' }}>
                     <Text style={{ fontSize: 12, color: '#166534', fontWeight: '600' }}>
                       Main Account: {reportData.linkedMainAccountTitle} (Bal: Rs. {(reportData.linkedMainAccountBalance || 0).toLocaleString()})
                     </Text>
+                  </View>
+                )}
+                {IsWandaFeature && reportData?.lines?.length > 0 && (
+                  <View style={[styles.metricGrid, { marginTop: 6 }]}>
+                    <View style={[styles.metricBox, { backgroundColor: '#fffbeb' }]}>
+                      <Text style={styles.metricLabel}>Total Weight (Kg)</Text>
+                      <Text style={[styles.metricValue, { color: '#b45309' }]}>
+                        {reportData.lines.reduce((acc: number, l: any) => acc + (l.qty || 0), 0).toLocaleString()}
+                      </Text>
+                    </View>
+                    <View style={[styles.metricBox, { backgroundColor: '#fef3c7' }]}>
+                      <Text style={styles.metricLabel}>Total Bags</Text>
+                      <Text style={[styles.metricValue, { color: '#92400e' }]}>
+                        {reportData.lines.reduce((acc: number, l: any) => acc + (l.secQty || (l.qtyInPack > 0 ? Math.round(l.qty / l.qtyInPack) : 0)), 0).toLocaleString()}
+                      </Text>
+                    </View>
+                  </View>
+                )}
+              </View>
+            )}
+
+            {activeDataView === 'vendor_bill' && reportData?.summary && (
+              <View>
+                {IsWandaFeature && currentBillOnly ? (
+                  <View style={styles.metricGrid}>
+                    <View style={[styles.metricBox, { backgroundColor: '#fef3c7', width: '100%' }]}>
+                      <Text style={styles.metricLabel}>Current Bill</Text>
+                      <Text style={[styles.metricValue, { color: '#b45309' }]}>
+                        Rs. {(reportData.summary.totalBill ?? reportData.summary.totalPurchases ?? reportData.lines?.reduce((acc: number, l: any) => acc + (l.amount || 0), 0) ?? 0).toLocaleString()}
+                      </Text>
+                    </View>
+                  </View>
+                ) : (
+                  <View style={styles.metricGrid}>
+                    <View style={[styles.metricBox, { backgroundColor: '#f8fafc' }]}>
+                      <Text style={styles.metricLabel}>Previous</Text>
+                      <Text style={styles.metricValue}>Rs. {reportData.summary.previousBalance.toLocaleString()}</Text>
+                    </View>
+                    <View style={[styles.metricBox, { backgroundColor: '#ecfdf5' }]}>
+                      <Text style={styles.metricLabel}>Payments Made</Text>
+                      <Text style={[styles.metricValue, { color: '#047857' }]}>Rs. {reportData.summary.payment.toLocaleString()}</Text>
+                    </View>
+                    <View style={[styles.metricBox, { backgroundColor: '#fef3c7', width: '100%', marginTop: 6 }]}>
+                      <Text style={styles.metricLabel}>Net Payable</Text>
+                      <Text style={[styles.metricValue, { color: '#b45309' }]}>Rs. {reportData.summary.balance.toLocaleString()}</Text>
+                    </View>
                   </View>
                 )}
                 {IsWandaFeature && reportData?.lines?.length > 0 && (

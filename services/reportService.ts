@@ -126,6 +126,39 @@ export interface CustomerBillResponse {
   };
 }
 
+export interface VendorBillLine {
+  date: string;
+  vNo: string;
+  item: string;
+  unitTitle: string;
+  qty: number;
+  rate: number;
+  addLess: number;
+  carriage?: number;
+  amount: number;
+  secQty?: number;
+  secRate?: number;
+  qtyInPack?: number;
+  secUnitTitle?: string;
+  receiptDate?: string;
+  receiptAmount?: number;
+  transactionType?: string;
+}
+
+export interface VendorBillResponse {
+  lines: VendorBillLine[];
+  summary: {
+    previousBalance: number;
+    payment: number;
+    balance: number;
+    totalPurchases?: number;
+    totalPurchaseReturns?: number;
+    totalSales?: number;
+    totalSaleReturns?: number;
+    totalBill?: number;
+  };
+}
+
 export interface CustomerBalanceRecoveryLine {
   customerAccountId: string;
   customerTitle: string;
@@ -442,8 +475,38 @@ export const reportService = {
     account: string;
     dateBasis?: 'VoucherDate' | 'ClearingDate';
     layout?: 'A4' | 'Thermal';
+    withoutBalance?: boolean;
   }): Promise<string> {
     return fetchPdfBase64('/api/reports/wanda-customer-bill/pdf', params);
+  },
+
+  // 9b. Vendor Bill
+  async getVendorBill(params: { fromDate: string; toDate: string; account: string; dateBasis?: 'VoucherDate' | 'ClearingDate' }) {
+    const response = await api.get('/api/reports/vendor-bill', { params });
+    return response.data.body as VendorBillResponse;
+  },
+  async getVendorBillPdf(params: {
+    fromDate: string;
+    toDate: string;
+    account: string;
+    dateBasis?: 'VoucherDate' | 'ClearingDate';
+    layout?: 'A4' | 'Thermal';
+  }): Promise<string> {
+    return fetchPdfBase64('/api/reports/vendor-bill/pdf', params);
+  },
+  async getWandaVendorBill(params: { fromDate: string; toDate: string; account: string; dateBasis?: 'VoucherDate' | 'ClearingDate' }) {
+    const response = await api.get('/api/reports/wanda-vendor-bill', { params });
+    return response.data.body as VendorBillResponse;
+  },
+  async getWandaVendorBillPdf(params: {
+    fromDate: string;
+    toDate: string;
+    account: string;
+    dateBasis?: 'VoucherDate' | 'ClearingDate';
+    layout?: 'A4' | 'Thermal';
+    withoutBalance?: boolean;
+  }): Promise<string> {
+    return fetchPdfBase64('/api/reports/wanda-vendor-bill/pdf', params);
   },
 
   // 10. Purchase vs Supply Comparison

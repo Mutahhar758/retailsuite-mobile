@@ -41,6 +41,7 @@ export default function TabLayout() {
       p === 'Permissions.IncomeSummary.View' ||
       p === 'Permissions.BalanceSheet.View' ||
       p === 'Permissions.CustomerBill.View' ||
+      p === 'Permissions.VendorBill.View' ||
       p === 'Permissions.CustomerBalanceRecovery.View' ||
       p === 'Permissions.PurchaseSupplyComparison.View' ||
       p === 'Permissions.MilkComparison.View' ||
