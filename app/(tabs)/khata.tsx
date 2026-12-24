@@ -7,15 +7,19 @@ import {
   TouchableOpacity,
   FlatList,
   RefreshControl,
-  ActivityIndicator,
   ScrollView,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import * as Haptics from 'expo-haptics';
 import dayjs from 'dayjs';
 import { Theme } from '../../constants/theme';
-import { useAuthStore } from '../../store/authStore';
+import { useAppStore } from '../../store/appStore';
+import { usePermissions } from '../../hooks/usePermissions';
+import { useDebounce } from '../../hooks/useDebounce';
+import { queryKeys } from '../../services/queryClient';
 import {
   KhataPartyDto,
   KhataSummaryResponse,
@@ -23,6 +27,8 @@ import {
   khataService,
 } from '../../services/khataService';
 import { QuickAddPartyModal } from '../../components/khata/QuickAddPartyModal';
+import { EmptyState, ErrorState } from '../../components/ui/ListPrimitives';
+import { ListRowSkeleton } from '../../components/ui/Skeleton';
 
 type FilterType = 'All' | 'Customer' | 'Vendor' | 'ToReceive' | 'ToGive';
 type SortType = 'Recent' | 'Highest' | 'Name';
@@ -35,56 +41,121 @@ const FILTERS: { key: FilterType; label: string }[] = [
   { key: 'ToGive', label: 'To Give' },
 ];
 
+const EMPTY_SUMMARY: KhataSummaryResponse = {
+  totalReceivable: 0,
+  totalPayable: 0,
+  netBalance: 0,
+  parties: [],
+};
+
+const getInitials = (title: string) => {
+  const parts = title.trim().split(/\s+/);
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return ((parts[0][0] || '') + (parts[1][0] || '')).toUpperCase();
+};
+
+const KhataPartyRow = React.memo<{
+  item: KhataPartyDto;
+  onPress: (item: KhataPartyDto) => void;
+}>(function KhataPartyRow({ item, onPress }) {
+  const isReceivable = item.balance > 0;
+  const isPayable = item.balance < 0;
+  const balanceColor = isReceivable
+    ? Theme.colors.success
+    : isPayable
+    ? Theme.colors.danger
+    : Theme.colors.textSecondary;
+  const balanceLabel = isReceivable ? 'You will Get' : isPayable ? 'You will Give' : 'Settled';
+  const isVendor = item.partyType === 'Vendor';
+  const metaText = item.lastTransactionDate
+    ? `${dayjs(item.lastTransactionDate).format('DD MMM YYYY')}${
+        item.lastTransactionNote ? ` · ${item.lastTransactionNote}` : ''
+      }`
+    : item.phone || 'No entries yet';
+
+  return (
+    <TouchableOpacity
+      style={styles.partyCard}
+      activeOpacity={0.75}
+      onPress={() => onPress(item)}
+    >
+      <View
+        style={[
+          styles.avatar,
+          { backgroundColor: isVendor ? Theme.colors.warningSoft : Theme.colors.primarySoft },
+        ]}
+      >
+        <Text
+          style={[
+            styles.avatarText,
+            { color: isVendor ? Theme.colors.warningDark : Theme.colors.primary },
+          ]}
+        >
+          {getInitials(item.title)}
+        </Text>
+      </View>
+
+      <View style={styles.partyInfo}>
+        <View style={styles.partyTitleRow}>
+          <Text style={styles.partyTitle} numberOfLines={1}>
+            {item.title}
+          </Text>
+          <View
+            style={[
+              styles.typeBadge,
+              { backgroundColor: isVendor ? Theme.colors.warningSoft : Theme.colors.primarySoft },
+            ]}
+          >
+            <Text
+              style={[
+                styles.typeBadgeText,
+                { color: isVendor ? Theme.colors.warningDark : Theme.colors.primary },
+              ]}
+            >
+              {item.partyType}
+            </Text>
+          </View>
+        </View>
+        <Text style={styles.partyMeta} numberOfLines={1}>
+          {metaText}
+        </Text>
+      </View>
+
+      <View style={styles.balanceCol}>
+        <Text style={[styles.balanceAmount, { color: balanceColor }]}>
+          {formatKhataAmount(item.balance)}
+        </Text>
+        <Text style={styles.balanceSub}>{balanceLabel}</Text>
+      </View>
+    </TouchableOpacity>
+  );
+});
+
 export default function KhataHomeScreen() {
   const router = useRouter();
-  const { user, permissions } = useAuthStore();
-
-  const hasPermission = (action: string, resource: string) => {
-    if (user?.isOwner) return true;
-    return permissions.includes(`Permissions.${resource}.${action}`);
-  };
+  const qc = useQueryClient();
+  const tenantId = useAppStore((s) => s.currentTenantIdentifier);
+  const { hasPermission } = usePermissions();
 
   const canCreateCustomer = hasPermission('Create', 'Customers');
   const canCreateVendor = hasPermission('Create', 'Vendors') || hasPermission('Create', 'Suppliers');
   const canQuickAdd = canCreateCustomer || canCreateVendor;
 
-  const [summary, setSummary] = useState<KhataSummaryResponse>({
-    totalReceivable: 0,
-    totalPayable: 0,
-    netBalance: 0,
-    parties: [],
-  });
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebounce(search, 200);
   const [filter, setFilter] = useState<FilterType>('All');
   const [sortBy, setSortBy] = useState<SortType>('Recent');
   const [showQuickAdd, setShowQuickAdd] = useState(false);
 
-  const loadParties = useCallback(async (isRefresh = false) => {
-    try {
-      if (isRefresh) setRefreshing(true);
-      setError(null);
-      const data = await khataService.getParties();
-      setSummary(data);
-    } catch {
-      setError('Failed to load Khata parties. Pull down to retry.');
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, []);
+  const partiesQuery = useQuery<KhataSummaryResponse>({
+    queryKey: queryKeys.khata.parties(tenantId),
+    queryFn: () => khataService.getParties(),
+  });
 
-  useFocusEffect(
-    useCallback(() => {
-      loadParties(false);
-    }, [loadParties])
-  );
+  const summary = partiesQuery.data ?? EMPTY_SUMMARY;
 
   const filteredParties = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = debouncedSearch.trim().toLowerCase();
     const list = summary.parties.filter((p) => {
       if (q) {
         const matchTitle = p.title.toLowerCase().includes(q);
@@ -105,101 +176,28 @@ export default function KhataHomeScreen() {
     if (sortBy === 'Name') {
       return [...list].sort((a, b) => a.title.localeCompare(b.title));
     }
-    // Default 'Recent' preserves backend order (latest transaction first)
     return list;
-  }, [summary.parties, search, filter, sortBy]);
+  }, [summary.parties, debouncedSearch, filter, sortBy]);
 
-  const cycleSort = () => {
+  const cycleSort = useCallback(() => {
+    Haptics.selectionAsync().catch(() => {});
     setSortBy((prev) => (prev === 'Recent' ? 'Highest' : prev === 'Highest' ? 'Name' : 'Recent'));
-  };
+  }, []);
 
-  const getInitials = (title: string) => {
-    const parts = title.trim().split(/\s+/);
-    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-    return ((parts[0][0] || '') + (parts[1][0] || '')).toUpperCase();
-  };
+  const handleOpenParty = useCallback(
+    (item: KhataPartyDto) => {
+      router.push({
+        pathname: '/khata/[accountId]',
+        params: { accountId: item.accountId, title: item.title },
+      } as any);
+    },
+    [router]
+  );
 
-  const renderPartyItem = ({ item }: { item: KhataPartyDto }) => {
-    const isReceivable = item.balance > 0;
-    const isPayable = item.balance < 0;
-    const balanceColor = isReceivable
-      ? Theme.colors.success
-      : isPayable
-      ? Theme.colors.danger
-      : Theme.colors.textSecondary;
-    const balanceLabel = isReceivable
-      ? 'You will Get'
-      : isPayable
-      ? 'You will Give'
-      : 'Settled';
-    const isVendor = item.partyType === 'Vendor';
-
-    return (
-      <TouchableOpacity
-        style={styles.partyCard}
-        activeOpacity={0.75}
-        onPress={() =>
-          router.push({
-            pathname: '/khata/[accountId]',
-            params: { accountId: item.accountId, title: item.title },
-          } as any)
-        }
-      >
-        <View
-          style={[
-            styles.avatar,
-            { backgroundColor: isVendor ? Theme.colors.warning + '25' : Theme.colors.primary + '18' },
-          ]}
-        >
-          <Text
-            style={[
-              styles.avatarText,
-              { color: isVendor ? '#B7791F' : Theme.colors.primary },
-            ]}
-          >
-            {getInitials(item.title)}
-          </Text>
-        </View>
-
-        <View style={styles.partyInfo}>
-          <View style={styles.partyTitleRow}>
-            <Text style={styles.partyTitle} numberOfLines={1}>
-              {item.title}
-            </Text>
-            <View
-              style={[
-                styles.typeBadge,
-                { backgroundColor: isVendor ? Theme.colors.warning + '25' : Theme.colors.primary + '14' },
-              ]}
-            >
-              <Text
-                style={[
-                  styles.typeBadgeText,
-                  { color: isVendor ? '#975A16' : Theme.colors.primary },
-                ]}
-              >
-                {item.partyType}
-              </Text>
-            </View>
-          </View>
-          <Text style={styles.partyMeta} numberOfLines={1}>
-            {item.lastTransactionDate
-              ? `${dayjs(item.lastTransactionDate).format('DD MMM YYYY')}${
-                  item.lastTransactionNote ? ` · ${item.lastTransactionNote}` : ''
-                }`
-              : item.phone || 'No entries yet'}
-          </Text>
-        </View>
-
-        <View style={styles.balanceCol}>
-          <Text style={[styles.balanceAmount, { color: balanceColor }]}>
-            {formatKhataAmount(item.balance)}
-          </Text>
-          <Text style={styles.balanceSub}>{balanceLabel}</Text>
-        </View>
-      </TouchableOpacity>
-    );
-  };
+  const renderPartyItem = useCallback(
+    ({ item }: { item: KhataPartyDto }) => <KhataPartyRow item={item} onPress={handleOpenParty} />,
+    [handleOpenParty]
+  );
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top']}>
@@ -266,7 +264,7 @@ export default function KhataHomeScreen() {
             <TextInput
               style={styles.searchInput}
               placeholder="Search customer, vendor, or phone..."
-              placeholderTextColor="#A0AEC0"
+              placeholderTextColor={Theme.colors.textMuted}
               value={search}
               onChangeText={setSearch}
               returnKeyType="search"
@@ -307,43 +305,43 @@ export default function KhataHomeScreen() {
       </View>
 
       {/* Party List */}
-      {loading ? (
-        <View style={styles.centerBox}>
-          <ActivityIndicator size="large" color={Theme.colors.primary} />
-          <Text style={styles.loadingText}>Loading Khata...</Text>
-        </View>
-      ) : error ? (
-        <View style={styles.centerBox}>
-          <Ionicons name="cloud-offline-outline" size={42} color={Theme.colors.textSecondary} />
-          <Text style={styles.errorText}>{error}</Text>
-          <TouchableOpacity style={styles.retryBtn} onPress={() => loadParties(true)}>
-            <Text style={styles.retryBtnText}>Retry</Text>
-          </TouchableOpacity>
-        </View>
+      {partiesQuery.isPending ? (
+        <ListRowSkeleton count={7} />
+      ) : partiesQuery.isError && !partiesQuery.data ? (
+        <ErrorState
+          message="Failed to load Khata parties. Pull down or tap Try Again."
+          onRetry={() => partiesQuery.refetch()}
+        />
       ) : (
         <FlatList
           data={filteredParties}
           keyExtractor={(item) => item.accountId}
           renderItem={renderPartyItem}
           contentContainerStyle={styles.listContent}
+          initialNumToRender={12}
+          maxToRenderPerBatch={10}
+          windowSize={7}
+          removeClippedSubviews
           refreshControl={
             <RefreshControl
-              refreshing={refreshing}
-              onRefresh={() => loadParties(true)}
+              refreshing={partiesQuery.isRefetching && !partiesQuery.isPending}
+              onRefresh={() => {
+                partiesQuery.refetch();
+              }}
               colors={[Theme.colors.primary]}
               tintColor={Theme.colors.primary}
             />
           }
           ListEmptyComponent={
-            <View style={styles.centerBox}>
-              <Ionicons name="book-outline" size={44} color={Theme.colors.textSecondary} />
-              <Text style={styles.emptyTitle}>No parties found</Text>
-              <Text style={styles.emptySub}>
-                {search || filter !== 'All'
+            <EmptyState
+              icon="book-outline"
+              title="No parties found"
+              subtitle={
+                search || filter !== 'All'
                   ? 'Try clearing your search or filter.'
-                  : 'Tap "+ Add Party" above to start your Khata.'}
-              </Text>
-            </View>
+                  : 'Tap "+ Add Party" above to start your Khata.'
+              }
+            />
           }
         />
       )}
@@ -355,7 +353,7 @@ export default function KhataHomeScreen() {
         canCreateVendor={canCreateVendor}
         onCreated={(party) => {
           setShowQuickAdd(false);
-          loadParties(false);
+          qc.invalidateQueries({ queryKey: queryKeys.khata.parties(tenantId) });
           if (party.accountId) {
             router.push({
               pathname: '/khata/[accountId]',

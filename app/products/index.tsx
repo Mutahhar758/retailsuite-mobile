@@ -1,173 +1,222 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useMemo } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   FlatList,
   TouchableOpacity,
-  ActivityIndicator,
   RefreshControl,
-  Image,
-  TextInput,
-  Platform
+  Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter, useFocusEffect } from 'expo-router';
+import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import Animated, { FadeInUp, FadeInDown } from 'react-native-reanimated';
+import { Image } from 'expo-image';
+import { useQuery } from '@tanstack/react-query';
 import { Theme } from '../../constants/theme';
+import { useAppStore } from '../../store/appStore';
+import { useDebounce } from '../../hooks/useDebounce';
+import { useItemCategoriesLookup } from '../../hooks/useMasterLookups';
+import { queryKeys } from '../../services/queryClient';
 import { inventoryService, Item } from '../../services/inventoryService';
-import { itemCategoryService } from '../../services/itemCategoryService';
+import { formatCurrency } from '../../utils/numberUtils';
+import {
+  EmptyState,
+  ErrorState,
+  FloatingActionButton,
+  ScreenSearchBar,
+} from '../../components/ui/ListPrimitives';
+import { ListRowSkeleton } from '../../components/ui/Skeleton';
+
+const ProductCard = React.memo<{
+  item: Item;
+  categoryName: string;
+  onPress: (id: string) => void;
+}>(function ProductCard({ item, categoryName, onPress }) {
+  const isService = item.itemType === 'Service';
+  return (
+    <TouchableOpacity style={styles.card} activeOpacity={0.75} onPress={() => onPress(item.id)}>
+      <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+        <View style={styles.listAvatarContainer}>
+          {item.mediaUrl ? (
+            <Image
+              source={{ uri: item.mediaUrl }}
+              style={styles.listAvatarImage}
+              contentFit="cover"
+              cachePolicy="memory-disk"
+              transition={150}
+            />
+          ) : (
+            <Ionicons
+              name={isService ? 'construct-outline' : 'cube-outline'}
+              size={22}
+              color={Theme.colors.textMuted}
+            />
+          )}
+        </View>
+
+        <View style={{ flex: 1, marginLeft: 12 }}>
+          <View style={styles.cardHeader}>
+            <Text style={styles.title} numberOfLines={1}>
+              {item.title}
+            </Text>
+            <View style={{ flexDirection: 'row', gap: 5, alignItems: 'center' }}>
+              {item.sortIndex != null && (
+                <View style={[styles.typeBadge, { backgroundColor: Theme.colors.primarySoft }]}>
+                  <Text style={[styles.typeText, { color: Theme.colors.primary }]}>
+                    #{item.sortIndex}
+                  </Text>
+                </View>
+              )}
+              <View
+                style={[
+                  styles.typeBadge,
+                  {
+                    backgroundColor: isService
+                      ? Theme.colors.secondarySoft
+                      : Theme.colors.primarySoft,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.typeText,
+                    { color: isService ? Theme.colors.secondary : Theme.colors.primary },
+                  ]}
+                >
+                  {item.itemType || 'Product'}
+                </Text>
+              </View>
+            </View>
+          </View>
+
+          <View style={styles.row}>
+            <View style={styles.infoCol}>
+              <Text style={styles.labelText}>Category</Text>
+              <Text style={styles.valueText} numberOfLines={1}>
+                {categoryName}
+              </Text>
+            </View>
+            <View style={styles.infoCol}>
+              <Text style={styles.labelText}>Rate</Text>
+              <Text style={styles.valueText} numberOfLines={1}>
+                {formatCurrency(item.priRate, { decimals: 2 })}
+                {item.primaryUnit ? ` / ${item.primaryUnit}` : ''}
+              </Text>
+            </View>
+          </View>
+        </View>
+      </View>
+
+      <View style={styles.cardFooter}>
+        <Text style={styles.skuText} numberOfLines={1}>
+          {item.barcode
+            ? `Barcode: ${item.barcode}`
+            : item.itemKey
+            ? `Key: ${item.itemKey}`
+            : `ID: ${item.id}`}
+        </Text>
+        <Ionicons name="chevron-forward" size={16} color={Theme.colors.textMuted} />
+      </View>
+    </TouchableOpacity>
+  );
+});
 
 export default function ProductsListScreen() {
   const router = useRouter();
-  const [products, setProducts] = useState<Item[]>([]);
-  const [categoryMap, setCategoryMap] = useState<Record<string, string>>({});
+  const tenantId = useAppStore((s) => s.currentTenantIdentifier);
   const [searchQuery, setSearchQuery] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
+  const debouncedSearch = useDebounce(searchQuery.trim().toLowerCase(), 200);
 
-  const fetchProducts = useCallback(async () => {
-    try {
-      const data = await inventoryService.getItems();
-      setProducts(data);
-    } catch (error) {
-      console.error('Failed to fetch products', error);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, []);
-
-  useFocusEffect(
-    useCallback(() => {
-      fetchProducts();
-    }, [fetchProducts])
-  );
-
-  const onRefresh = () => {
-    setRefreshing(true);
-    fetchProducts();
-  };
-
-  const filteredProducts = products.filter(item => {
-    const query = searchQuery.toLowerCase();
-    return (
-      item.title.toLowerCase().includes(query) ||
-      (item.barcode && item.barcode.toLowerCase().includes(query)) ||
-      (item.itemKey && item.itemKey.toLowerCase().includes(query))
-    );
+  const productsQuery = useQuery<Item[]>({
+    queryKey: queryKeys.lists.products(tenantId),
+    queryFn: async () => (await inventoryService.getItems()) || [],
   });
 
-  const renderItem = ({ item, index }: { item: Item; index: number }) => (
-    <Animated.View entering={FadeInUp.delay(index * 30).duration(300)}>
-      <TouchableOpacity 
-        style={styles.card} 
-        onPress={() => router.push(`/products/${item.id}`)}
-      >
-        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-          <View style={styles.listAvatarContainer}>
-            {item.mediaUrl ? (
-              <Image source={{ uri: item.mediaUrl }} style={styles.listAvatarImage} />
-            ) : (
-              <Ionicons 
-                name={item.itemType === 'Service' ? 'construct-outline' : 'cube-outline'} 
-                size={22} 
-                color={Theme.colors.textSecondary} 
-              />
-            )}
-          </View>
-          
-          <View style={{ flex: 1, marginLeft: Theme.spacing.sm }}>
-            <View style={styles.cardHeader}>
-              <Text style={styles.title} numberOfLines={1}>{item.title}</Text>
-              <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
-                {item.sortIndex != null && (
-                  <View style={[styles.typeBadge, { backgroundColor: '#eef2ff' }]}>
-                    <Text style={[styles.typeText, { color: '#4338ca' }]}>#{item.sortIndex}</Text>
-                  </View>
-                )}
-                <View style={[styles.typeBadge, { backgroundColor: item.itemType === 'Service' ? Theme.colors.secondary + '20' : Theme.colors.primary + '20' }]}>
-                  <Text style={[styles.typeText, { color: item.itemType === 'Service' ? Theme.colors.secondary : Theme.colors.primary }]}>
-                    {item.itemType || 'Product'}
-                  </Text>
-                </View>
-              </View>
-            </View>
-            <View style={styles.cardBody}>
-              <View style={styles.row}>
-                <View style={styles.infoCol}>
-                  <Text style={styles.labelText}>Category</Text>
-                  <Text style={styles.valueText}>{item.itemCategoryTitle || (item.itemCategoryCode ? categoryMap[item.itemCategoryCode] : undefined) || item.itemCategoryCode || 'General'}</Text>
-                </View>
-                <View style={styles.infoCol}>
-                  <Text style={styles.labelText}>Rate</Text>
-                  <Text style={styles.valueText}>
-                    Rs. {item.priRate.toFixed(2)} {item.primaryUnit ? `/ ${item.primaryUnit}` : ''}
-                  </Text>
-                </View>
-              </View>
-            </View>
-          </View>
-        </View>
-        
-        <View style={styles.cardFooter}>
-          <Text style={styles.skuText}>{item.barcode ? `Barcode: ${item.barcode}` : item.itemKey ? `Key: ${item.itemKey}` : `ID: ${item.id}`}</Text>
-          <Ionicons name="chevron-forward" size={16} color={Theme.colors.textSecondary} />
-        </View>
-      </TouchableOpacity>
-    </Animated.View>
+  const { categoryMap } = useItemCategoriesLookup();
+
+  const filteredProducts = useMemo(() => {
+    const products = productsQuery.data ?? [];
+    if (!debouncedSearch) return products;
+    return products.filter(
+      (item) =>
+        item.title.toLowerCase().includes(debouncedSearch) ||
+        (item.barcode && item.barcode.toLowerCase().includes(debouncedSearch)) ||
+        (item.itemKey && item.itemKey.toLowerCase().includes(debouncedSearch))
+    );
+  }, [productsQuery.data, debouncedSearch]);
+
+  const handleOpen = useCallback((id: string) => router.push(`/products/${id}`), [router]);
+
+  const renderItem = useCallback(
+    ({ item }: { item: Item }) => (
+      <ProductCard
+        item={item}
+        categoryName={
+          item.itemCategoryTitle ||
+          (item.itemCategoryCode ? categoryMap[item.itemCategoryCode] : undefined) ||
+          item.itemCategoryCode ||
+          'General'
+        }
+        onPress={handleOpen}
+      />
+    ),
+    [categoryMap, handleOpen]
   );
 
   return (
-    <SafeAreaView style={styles.safeArea}>
-      <View style={styles.searchContainer}>
-        <Ionicons name="search-outline" size={20} color={Theme.colors.textSecondary} style={styles.searchIcon} />
-        <TextInput
-          style={styles.searchInput}
-          placeholder="Search by title, barcode, key..."
-          placeholderTextColor={Theme.colors.textSecondary}
-          value={searchQuery}
-          onChangeText={setSearchQuery}
-          clearButtonMode="while-editing"
-        />
-        {searchQuery.length > 0 && (
-          <TouchableOpacity onPress={() => setSearchQuery('')} style={styles.clearButton}>
-            <Ionicons name="close-circle" size={18} color={Theme.colors.textSecondary} />
-          </TouchableOpacity>
-        )}
-      </View>
+    <SafeAreaView style={styles.safeArea} edges={['bottom']}>
+      <ScreenSearchBar
+        value={searchQuery}
+        onChangeText={setSearchQuery}
+        placeholder="Search by title, barcode, or key..."
+      />
 
-      {loading ? (
-        <View style={styles.centered}>
-          <ActivityIndicator size="large" color={Theme.colors.primary} />
-        </View>
+      {productsQuery.isPending ? (
+        <ListRowSkeleton count={7} />
+      ) : productsQuery.isError && !productsQuery.data ? (
+        <ErrorState
+          message="Could not load products catalog."
+          onRetry={() => productsQuery.refetch()}
+        />
       ) : (
         <FlatList
           data={filteredProducts}
           keyExtractor={(item) => item.id}
           renderItem={renderItem}
           contentContainerStyle={styles.listContainer}
+          initialNumToRender={12}
+          maxToRenderPerBatch={12}
+          windowSize={7}
+          removeClippedSubviews
           refreshControl={
-            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Theme.colors.primary} />
+            <RefreshControl
+              refreshing={productsQuery.isRefetching && !productsQuery.isPending}
+              onRefresh={() => {
+                productsQuery.refetch();
+              }}
+              tintColor={Theme.colors.primary}
+              colors={[Theme.colors.primary]}
+            />
           }
           ListEmptyComponent={
-            <View style={styles.emptyContainer}>
-              <Ionicons name="cube-outline" size={64} color={Theme.colors.border} />
-              <Text style={styles.emptyText}>No products found.</Text>
-            </View>
+            <EmptyState
+              icon="cube-outline"
+              title={debouncedSearch ? 'No matching products' : 'No products found'}
+              subtitle={
+                debouncedSearch
+                  ? 'Try another product name or barcode.'
+                  : 'Tap + below to add your first product.'
+              }
+            />
           }
         />
       )}
 
-      <Animated.View entering={FadeInDown.delay(300).duration(500)} style={styles.fabContainer}>
-        <TouchableOpacity
-          style={styles.fab}
-          onPress={() => router.push('/products/new')}
-        >
-          <Ionicons name="add" size={30} color={Theme.colors.white} />
-        </TouchableOpacity>
-      </Animated.View>
+      <FloatingActionButton
+        accessibilityLabel="Add new product"
+        onPress={() => router.push('/products/new')}
+      />
     </SafeAreaView>
   );
 }
@@ -177,90 +226,60 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: Theme.colors.background,
   },
-  centered: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  searchContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: Theme.colors.white,
-    marginHorizontal: Theme.spacing.md,
-    marginTop: Theme.spacing.sm,
-    marginBottom: Theme.spacing.xs,
-    paddingHorizontal: Theme.spacing.sm,
-    borderRadius: Theme.radii.md,
-    height: 48,
-    ...Theme.shadows.sm,
-  },
-  searchIcon: {
-    marginRight: 8,
-  },
-  searchInput: {
-    flex: 1,
-    height: '100%',
-    ...Theme.typography.body,
-    color: Theme.colors.text,
-  },
-  clearButton: {
-    padding: 4,
-  },
   listContainer: {
     padding: Theme.spacing.md,
-    paddingBottom: 100, // Space for FAB
+    paddingBottom: 100,
   },
   card: {
-    backgroundColor: Theme.colors.white,
+    backgroundColor: Theme.colors.surface,
     borderRadius: Theme.radii.lg,
-    padding: Theme.spacing.md,
-    marginBottom: Theme.spacing.sm,
-    ...Theme.shadows.sm,
+    padding: 14,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: Theme.colors.borderSubtle,
+    ...Theme.shadows.xs,
   },
   cardHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: Theme.spacing.xs,
+    marginBottom: 6,
   },
   title: {
-    ...Theme.typography.h3,
+    fontSize: 15,
+    fontWeight: '700',
     color: Theme.colors.text,
     flex: 1,
-    marginRight: Theme.spacing.sm,
+    marginRight: 8,
   },
   typeBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: Theme.radii.sm,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: Theme.radii.xs,
   },
   typeText: {
-    ...Theme.typography.small,
     fontSize: 10,
     fontWeight: '700',
     textTransform: 'uppercase',
   },
-  cardBody: {
-    marginBottom: Theme.spacing.sm,
-    marginTop: 4,
-  },
   row: {
     flexDirection: 'row',
     justifyContent: 'space-between',
+    gap: 8,
   },
   infoCol: {
     flex: 1,
   },
   labelText: {
-    ...Theme.typography.caption,
-    color: Theme.colors.textSecondary,
     fontSize: 10,
+    color: Theme.colors.textMuted,
+    fontWeight: '600',
     textTransform: 'uppercase',
   },
   valueText: {
-    ...Theme.typography.bodyMedium,
+    fontSize: 13,
     color: Theme.colors.text,
-    fontWeight: '500',
+    fontWeight: '600',
     marginTop: 2,
   },
   cardFooter: {
@@ -268,53 +287,29 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     borderTopWidth: 1,
-    borderTopColor: Theme.colors.background,
-    paddingTop: Theme.spacing.xs,
+    borderTopColor: Theme.colors.borderSubtle,
+    marginTop: 10,
+    paddingTop: 8,
   },
   skuText: {
-    ...Theme.typography.caption,
-    color: Theme.colors.textSecondary,
+    fontSize: 12,
+    color: Theme.colors.textMuted,
     fontFamily: Platform.OS === 'ios' ? 'Courier' : 'monospace',
-  },
-  emptyContainer: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: Theme.spacing.xxl,
-    marginTop: Theme.spacing.xxl,
-  },
-  emptyText: {
-    ...Theme.typography.body,
-    color: Theme.colors.textSecondary,
-    marginTop: Theme.spacing.md,
-  },
-  fabContainer: {
-    position: 'absolute',
-    bottom: Theme.spacing.lg,
-    right: Theme.spacing.lg,
-  },
-  fab: {
-    backgroundColor: Theme.colors.primary,
-    width: 60,
-    height: 60,
-    borderRadius: 30,
-    justifyContent: 'center',
-    alignItems: 'center',
-    ...Theme.shadows.md,
+    flex: 1,
   },
   listAvatarContainer: {
-    width: 54,
-    height: 54,
+    width: 52,
+    height: 52,
     borderRadius: Theme.radii.md,
-    backgroundColor: Theme.colors.background,
+    backgroundColor: Theme.colors.surfaceMuted,
     justifyContent: 'center',
     alignItems: 'center',
     overflow: 'hidden',
     borderWidth: 1,
-    borderColor: Theme.colors.border,
+    borderColor: Theme.colors.borderSubtle,
   },
   listAvatarImage: {
     width: '100%',
     height: '100%',
-    resizeMode: 'cover',
   },
 });

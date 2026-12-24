@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, KeyboardAvoidingView, Platform, Alert, ActivityIndicator, Image } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet, ScrollView, Platform, Alert, ActivityIndicator, Image } from 'react-native';
 import { useRouter } from 'expo-router';
+import * as Haptics from 'expo-haptics';
 import { Theme } from '../../constants/theme';
 import { useAuthStore } from '../../store/authStore';
 import { useAppStore } from '../../store/appStore';
@@ -8,6 +9,8 @@ import Animated, { FadeInDown, FadeInUp } from 'react-native-reanimated';
 import { Ionicons } from '@expo/vector-icons';
 import { Picker } from '@react-native-picker/picker';
 import { AddLicenseModal } from '../../components/AddLicenseModal';
+import { KeyboardAwareContainer } from '../../components/ui/KeyboardAwareContainer';
+import { useToast } from '../../components/ui/ToastProvider';
 import api from '../../services/api';
 import { BiometricService } from '../../services/biometricService';
 
@@ -16,18 +19,19 @@ export default function LoginScreen() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [isModalVisible, setIsModalVisible] = useState(false);
+  const [isModalVisible, setIsModalVisible] = useState(
+    () => useAppStore.getState().licenses.length === 0
+  );
   const [isBiometricSupported, setIsBiometricSupported] = useState(false);
 
-  const { licenses, currentTenantIdentifier, setCurrentTenant } = useAppStore();
-  const { login, isBiometricEnabled, setBiometricEnabled } = useAuthStore();
+  const licenses = useAppStore((s) => s.licenses);
+  const currentTenantIdentifier = useAppStore((s) => s.currentTenantIdentifier);
+  const setCurrentTenant = useAppStore((s) => s.setCurrentTenant);
+  const login = useAuthStore((s) => s.login);
+  const isBiometricEnabled = useAuthStore((s) => s.isBiometricEnabled);
+  const setBiometricEnabled = useAuthStore((s) => s.setBiometricEnabled);
+  const toast = useToast();
   const router = useRouter();
-
-  useEffect(() => {
-    if (licenses.length === 0) {
-      setIsModalVisible(true);
-    }
-  }, [licenses.length]);
 
   const handleBiometricLogin = useCallback(async () => {
     const supported = await BiometricService.isSupported();
@@ -86,13 +90,14 @@ export default function LoginScreen() {
 
   const handleLogin = async () => {
     if (!currentTenantIdentifier) {
-      Alert.alert('Organization Required', 'Please select an organization first.');
+      toast.warning('Please select an organization first.');
       return;
     }
-    if (!username || !password) {
-      Alert.alert('Validation Error', 'Please enter both username and password.');
+    if (!username.trim() || !password) {
+      toast.warning('Please enter both username and password.');
       return;
     }
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
 
     setLoading(true);
     try {
@@ -151,14 +156,16 @@ export default function LoginScreen() {
   };
 
   return (
-    <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-      style={styles.container}
-    >
+    <KeyboardAwareContainer style={styles.container}>
       <View style={styles.backgroundAccent} />
       <View style={styles.backgroundAccentTwo} />
 
-      <Animated.View entering={FadeInUp.delay(200).duration(800)} style={styles.headerContainer}>
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
+      <Animated.View entering={FadeInUp.delay(100).duration(500)} style={styles.headerContainer}>
         <Image source={require('../../assets/images/logo.png')} style={styles.logo} resizeMode="contain" />
         <Text style={styles.title}>Retail Portal</Text>
         <Text style={styles.subtitle}>Sign in to access your dashboard</Text>
@@ -228,7 +235,16 @@ export default function LoginScreen() {
           </View>
         </View>
 
-        <TouchableOpacity style={styles.forgotPassword}>
+        <TouchableOpacity
+          style={styles.forgotPassword}
+          onPress={() =>
+            Alert.alert(
+              'Password Reset',
+              'Please contact your organization administrator to reset your RetailSuite password.'
+            )
+          }
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+        >
           <Text style={styles.forgotPasswordText}>Forgot Password?</Text>
         </TouchableOpacity>
 
@@ -254,6 +270,8 @@ export default function LoginScreen() {
         </View>
       </Animated.View>
 
+      </ScrollView>
+
       <AddLicenseModal
         visible={isModalVisible}
         onClose={() => {
@@ -265,7 +283,7 @@ export default function LoginScreen() {
           }
         }}
       />
-    </KeyboardAvoidingView>
+    </KeyboardAwareContainer>
   );
 }
 
@@ -273,8 +291,11 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: Theme.colors.background,
+  },
+  scrollContent: {
+    flexGrow: 1,
     justifyContent: 'center',
-    padding: 12,
+    padding: 16,
   },
   backgroundAccent: {
     position: 'absolute',

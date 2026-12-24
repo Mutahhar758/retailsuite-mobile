@@ -9,6 +9,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Theme } from '../../constants/theme';
+import { useDebounce } from '../../hooks/useDebounce';
 
 export interface InlineSelectOption {
   id?: string;
@@ -60,6 +61,7 @@ export const InlineSearchSelect: React.FC<InlineSearchSelectProps> = ({
   const canClear = allowClear || clearable;
   const [expanded, setExpanded] = useState(false);
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebounce(search, 150);
 
   const selectedOption = useMemo(
     () => options.find((o) => getOptionId(o) === value),
@@ -72,7 +74,7 @@ export const InlineSearchSelect: React.FC<InlineSearchSelectProps> = ({
     (allowCustomText && value ? value : '');
 
   const filteredOptions = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = debouncedSearch.trim().toLowerCase();
     if (!q) return options.slice(0, maxVisibleResults);
     return options
       .filter((o) => {
@@ -85,7 +87,7 @@ export const InlineSearchSelect: React.FC<InlineSearchSelectProps> = ({
         );
       })
       .slice(0, maxVisibleResults);
-  }, [options, search, maxVisibleResults]);
+  }, [options, debouncedSearch, maxVisibleResults]);
 
   const handleToggle = () => {
     if (disabled) return;

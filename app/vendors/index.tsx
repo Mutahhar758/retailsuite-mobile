@@ -1,134 +1,184 @@
-import React, { useState, useCallback } from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  FlatList,
-  TouchableOpacity,
-  ActivityIndicator,
-  RefreshControl,
-  Image
-} from 'react-native';
+import React, { useState, useCallback, useMemo } from 'react';
+import { View, Text, StyleSheet, FlatList, TouchableOpacity, RefreshControl } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter, useFocusEffect } from 'expo-router';
+import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import Animated, { FadeInUp, FadeInDown } from 'react-native-reanimated';
+import { Image } from 'expo-image';
+import { useQuery } from '@tanstack/react-query';
 import { Theme } from '../../constants/theme';
+import { useAppStore } from '../../store/appStore';
+import { useDebounce } from '../../hooks/useDebounce';
+import { queryKeys } from '../../services/queryClient';
 import { vendorService, VendorResponse } from '../../services/vendorService';
+import {
+  EmptyState,
+  ErrorState,
+  FloatingActionButton,
+  ScreenSearchBar,
+} from '../../components/ui/ListPrimitives';
+import { ListRowSkeleton } from '../../components/ui/Skeleton';
+
+const VendorCard = React.memo<{
+  item: VendorResponse;
+  onPress: (account: string) => void;
+}>(function VendorCard({ item, onPress }) {
+  return (
+  <TouchableOpacity
+    style={styles.card}
+    activeOpacity={0.75}
+    onPress={() => onPress(item.account)}
+  >
+    <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+      <View style={styles.listAvatarContainer}>
+        {item.mediaUrl ? (
+          <Image
+            source={{ uri: item.mediaUrl }}
+            style={styles.listAvatarImage}
+            contentFit="cover"
+            cachePolicy="memory-disk"
+            transition={150}
+          />
+        ) : (
+          <Ionicons name="business-outline" size={20} color={Theme.colors.textMuted} />
+        )}
+      </View>
+
+      <View style={{ flex: 1, marginLeft: 12 }}>
+        <View style={styles.cardHeader}>
+          <Text style={styles.title} numberOfLines={1}>
+            {item.title}
+          </Text>
+          <View style={{ flexDirection: 'row', gap: 5, alignItems: 'center' }}>
+            {item.sortIndex != null && (
+              <View style={[styles.statusBadge, { backgroundColor: Theme.colors.primarySoft }]}>
+                <Text style={[styles.statusText, { color: Theme.colors.primary }]}>
+                  #{item.sortIndex}
+                </Text>
+              </View>
+            )}
+            <View
+              style={[
+                styles.statusBadge,
+                { backgroundColor: item.active ? Theme.colors.successSoft : Theme.colors.dangerSoft },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.statusText,
+                  { color: item.active ? Theme.colors.successDark : Theme.colors.danger },
+                ]}
+              >
+                {item.active ? 'Active' : 'Inactive'}
+              </Text>
+            </View>
+          </View>
+        </View>
+        <View style={styles.infoRow}>
+          <Ionicons name="call-outline" size={13} color={Theme.colors.textMuted} />
+          <Text style={styles.infoText}>{item.phone1 || 'No Phone'}</Text>
+        </View>
+        {item.email ? (
+          <View style={styles.infoRow}>
+            <Ionicons name="mail-outline" size={13} color={Theme.colors.textMuted} />
+            <Text style={styles.infoText} numberOfLines={1}>
+              {item.email}
+            </Text>
+          </View>
+        ) : null}
+      </View>
+    </View>
+
+    <View style={styles.cardFooter}>
+      <Text style={styles.accountNo}>{item.account}</Text>
+      <Ionicons name="chevron-forward" size={16} color={Theme.colors.textMuted} />
+    </View>
+  </TouchableOpacity>
+  );
+});
 
 export default function VendorsListScreen() {
   const router = useRouter();
-  const [vendors, setVendors] = useState<VendorResponse[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
+  const tenantId = useAppStore((s) => s.currentTenantIdentifier);
+  const [searchQuery, setSearchQuery] = useState('');
+  const debouncedSearch = useDebounce(searchQuery.trim().toLowerCase(), 200);
 
-  const fetchVendors = useCallback(async () => {
-    try {
-      const data = await vendorService.getVendors();
-      setVendors(data);
-    } catch (error) {
-      console.error('Failed to fetch vendors', error);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, []);
+  const vendorsQuery = useQuery<VendorResponse[]>({
+    queryKey: queryKeys.lists.vendors(tenantId),
+    queryFn: async () => (await vendorService.getVendors()) || [],
+  });
 
-  useFocusEffect(
-    useCallback(() => {
-      fetchVendors();
-    }, [fetchVendors])
-  );
+  const filteredVendors = useMemo(() => {
+    const list = vendorsQuery.data ?? [];
+    if (!debouncedSearch) return list;
+    return list.filter(
+      (v) =>
+        v.title.toLowerCase().includes(debouncedSearch) ||
+        v.account.toLowerCase().includes(debouncedSearch) ||
+        (v.phone1 && v.phone1.toLowerCase().includes(debouncedSearch)) ||
+        (v.email && v.email.toLowerCase().includes(debouncedSearch))
+    );
+  }, [vendorsQuery.data, debouncedSearch]);
 
-  const onRefresh = () => {
-    setRefreshing(true);
-    fetchVendors();
-  };
+  const handleOpen = useCallback((account: string) => router.push(`/vendors/${account}`), [router]);
 
-  const renderItem = ({ item, index }: { item: VendorResponse; index: number }) => (
-    <Animated.View entering={FadeInUp.delay(index * 50).duration(400)}>
-      <TouchableOpacity 
-        style={styles.card} 
-        onPress={() => router.push(`/vendors/${item.account}`)}
-      >
-        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-          <View style={styles.listAvatarContainer}>
-            {item.mediaUrl ? (
-              <Image source={{ uri: item.mediaUrl }} style={styles.listAvatarImage} />
-            ) : (
-              <Ionicons name="business-outline" size={20} color={Theme.colors.textSecondary} />
-            )}
-          </View>
-          
-          <View style={{ flex: 1, marginLeft: Theme.spacing.sm }}>
-            <View style={styles.cardHeader}>
-              <Text style={styles.title} numberOfLines={1}>{item.title}</Text>
-              <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
-                {item.sortIndex != null && (
-                  <View style={[styles.statusBadge, { backgroundColor: '#eef2ff' }]}>
-                    <Text style={[styles.statusText, { color: '#4338ca' }]}>#{item.sortIndex}</Text>
-                  </View>
-                )}
-                <View style={[styles.statusBadge, { backgroundColor: item.active ? Theme.colors.success + '20' : Theme.colors.danger + '20' }]}>
-                  <Text style={[styles.statusText, { color: item.active ? Theme.colors.success : Theme.colors.danger }]}>
-                    {item.active ? 'Active' : 'Inactive'}
-                  </Text>
-                </View>
-              </View>
-            </View>
-            <View style={styles.cardBody}>
-              <View style={styles.infoRow}>
-                <Ionicons name="call-outline" size={14} color={Theme.colors.textSecondary} />
-                <Text style={styles.infoText}>{item.phone1 || 'No Phone'}</Text>
-              </View>
-              <View style={styles.infoRow}>
-                <Ionicons name="mail-outline" size={14} color={Theme.colors.textSecondary} />
-                <Text style={styles.infoText} numberOfLines={1}>{item.email || 'No Email'}</Text>
-              </View>
-            </View>
-          </View>
-        </View>
-        
-        <View style={styles.cardFooter}>
-          <Text style={styles.accountNo}>{item.account}</Text>
-          <Ionicons name="chevron-forward" size={16} color={Theme.colors.textSecondary} />
-        </View>
-      </TouchableOpacity>
-    </Animated.View>
+  const renderItem = useCallback(
+    ({ item }: { item: VendorResponse }) => <VendorCard item={item} onPress={handleOpen} />,
+    [handleOpen]
   );
 
   return (
-    <SafeAreaView style={styles.safeArea}>
-      {loading ? (
-        <View style={styles.centered}>
-          <ActivityIndicator size="large" color={Theme.colors.primary} />
-        </View>
+    <SafeAreaView style={styles.safeArea} edges={['bottom']}>
+      <ScreenSearchBar
+        value={searchQuery}
+        onChangeText={setSearchQuery}
+        placeholder="Search by name, phone, or account..."
+      />
+
+      {vendorsQuery.isPending ? (
+        <ListRowSkeleton count={7} />
+      ) : vendorsQuery.isError && !vendorsQuery.data ? (
+        <ErrorState
+          message="Could not load vendors."
+          onRetry={() => vendorsQuery.refetch()}
+        />
       ) : (
         <FlatList
-          data={vendors}
+          data={filteredVendors}
           keyExtractor={(item) => item.account}
           renderItem={renderItem}
           contentContainerStyle={styles.listContainer}
+          initialNumToRender={12}
+          maxToRenderPerBatch={12}
+          windowSize={7}
+          removeClippedSubviews
           refreshControl={
-            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Theme.colors.primary} />
+            <RefreshControl
+              refreshing={vendorsQuery.isRefetching && !vendorsQuery.isPending}
+              onRefresh={() => {
+                vendorsQuery.refetch();
+              }}
+              tintColor={Theme.colors.primary}
+              colors={[Theme.colors.primary]}
+            />
           }
           ListEmptyComponent={
-            <View style={styles.emptyContainer}>
-              <Ionicons name="business-outline" size={64} color={Theme.colors.border} />
-              <Text style={styles.emptyText}>No vendors found.</Text>
-            </View>
+            <EmptyState
+              icon="business-outline"
+              title={debouncedSearch ? 'No matching vendors' : 'No vendors found'}
+              subtitle={
+                debouncedSearch
+                  ? 'Try another vendor name, phone, or account ID.'
+                  : 'Tap + below to add your first vendor.'
+              }
+            />
           }
         />
       )}
 
-      <Animated.View entering={FadeInDown.delay(300).duration(500)} style={styles.fabContainer}>
-        <TouchableOpacity
-          style={styles.fab}
-          onPress={() => router.push('/vendors/new')}
-        >
-          <Ionicons name="add" size={30} color={Theme.colors.white} />
-        </TouchableOpacity>
-      </Animated.View>
+      <FloatingActionButton
+        accessibilityLabel="Add new vendor"
+        onPress={() => router.push('/vendors/new')}
+      />
     </SafeAreaView>
   );
 }
@@ -138,56 +188,50 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: Theme.colors.background,
   },
-  centered: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
   listContainer: {
     padding: Theme.spacing.md,
-    paddingBottom: 100, // Space for FAB
+    paddingBottom: 100,
   },
   card: {
-    backgroundColor: Theme.colors.white,
+    backgroundColor: Theme.colors.surface,
     borderRadius: Theme.radii.lg,
-    padding: Theme.spacing.md,
-    marginBottom: Theme.spacing.sm,
-    ...Theme.shadows.sm,
+    padding: 14,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: Theme.colors.borderSubtle,
+    ...Theme.shadows.xs,
   },
   cardHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: Theme.spacing.xs,
+    gap: 8,
   },
   title: {
-    ...Theme.typography.h3,
+    fontSize: 15,
+    fontWeight: '700',
     color: Theme.colors.text,
     flex: 1,
-    marginRight: Theme.spacing.sm,
   },
   statusBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: Theme.radii.sm,
+    paddingHorizontal: 7,
+    paddingVertical: 2.5,
+    borderRadius: Theme.radii.xs,
   },
   statusText: {
-    ...Theme.typography.small,
+    fontSize: 10,
     fontWeight: '700',
     textTransform: 'uppercase',
-  },
-  cardBody: {
-    marginBottom: Theme.spacing.sm,
   },
   infoRow: {
     flexDirection: 'row',
     alignItems: 'center',
     marginTop: 4,
+    gap: 6,
   },
   infoText: {
-    ...Theme.typography.small,
+    fontSize: 12,
     color: Theme.colors.textSecondary,
-    marginLeft: 6,
     flex: 1,
   },
   cardFooter: {
@@ -195,49 +239,25 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     borderTopWidth: 1,
-    borderTopColor: Theme.colors.background,
-    paddingTop: Theme.spacing.xs,
+    borderTopColor: Theme.colors.borderSubtle,
+    marginTop: 10,
+    paddingTop: 8,
   },
   accountNo: {
-    ...Theme.typography.caption,
-    color: Theme.colors.textSecondary,
+    fontSize: 12,
+    color: Theme.colors.textMuted,
     fontFamily: 'monospace',
   },
-  emptyContainer: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: Theme.spacing.xxl,
-    marginTop: Theme.spacing.xxl,
-  },
-  emptyText: {
-    ...Theme.typography.body,
-    color: Theme.colors.textSecondary,
-    marginTop: Theme.spacing.md,
-  },
-  fabContainer: {
-    position: 'absolute',
-    bottom: Theme.spacing.lg,
-    right: Theme.spacing.lg,
-  },
-  fab: {
-    backgroundColor: Theme.colors.primary,
-    width: 60,
-    height: 60,
-    borderRadius: 30,
-    justifyContent: 'center',
-    alignItems: 'center',
-    ...Theme.shadows.md,
-  },
   listAvatarContainer: {
-    width: 50,
-    height: 50,
-    borderRadius: 25,
-    backgroundColor: Theme.colors.background,
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: Theme.colors.surfaceMuted,
     justifyContent: 'center',
     alignItems: 'center',
     overflow: 'hidden',
     borderWidth: 1,
-    borderColor: Theme.colors.border,
+    borderColor: Theme.colors.borderSubtle,
   },
   listAvatarImage: {
     width: '100%',

@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import axios from 'axios';
+import { clearTenantCache } from '../services/queryClient';
 
 // Safe wrapper to prevent crashes if native module is null
 const safeAsyncStorage = {
@@ -51,21 +51,19 @@ export const useAuthStore = create<AuthState>()(
       setHasHydrated: (state) => set({ _hasHydrated: state }),
       setTokens: (token, refreshToken) => set({ token, refreshToken }),
       login: (token, refreshToken, user) => set({ isAuthenticated: true, token, refreshToken, user }),
-      logout: () => set({ isAuthenticated: false, token: null, refreshToken: null, user: null, permissions: [] }),
+      logout: () => {
+        clearTenantCache();
+        set({ isAuthenticated: false, token: null, refreshToken: null, user: null, permissions: [] });
+      },
       loadProfileAndPermissions: async () => {
         const { token } = get();
         if (!token) return;
         try {
-          const { useAppStore } = await import('./appStore');
-          const currentTenant = useAppStore.getState().currentTenantIdentifier;
-          const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
-          if (currentTenant) {
-            headers['X-Tenant-ID'] = currentTenant;
-          }
-
+          // Use shared `api` client so X-Tenant-ID and automatic 401 token refresh apply on cold start
+          const { default: api } = await import('../services/api');
           const [profileRes, permissionsRes] = await Promise.all([
-            axios.get('https://retailer-api.bizgripsolutions.com/api/personal/profile', { headers }),
-            axios.get('https://retailer-api.bizgripsolutions.com/api/personal/permissions', { headers })
+            api.get('/api/personal/profile'),
+            api.get('/api/personal/permissions')
           ]);
           const profile = profileRes.data?.body;
           const permissions = permissionsRes.data?.body || [];
@@ -74,7 +72,7 @@ export const useAuthStore = create<AuthState>()(
             permissions
           });
         } catch (error: any) {
-          if (error?.response?.status === 401 || error?.response?.status === 404) {
+          if (error?.name === 'AuthExpiredError' || error?.response?.status === 401 || error?.response?.status === 404) {
             console.warn('Session expired or tenant not found on profile load.');
           } else {
             console.error('Failed to load profile and permissions:', error?.message || error);

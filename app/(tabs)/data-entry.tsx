@@ -1,147 +1,197 @@
 import React from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  TouchableOpacity,
-  ScrollView
-} from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, ScrollView } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import Animated, { FadeInDown } from 'react-native-reanimated';
+import * as Haptics from 'expo-haptics';
 import { Theme } from '../../constants/theme';
-import { useAuthStore } from '../../store/authStore';
+import { usePermissions } from '../../hooks/usePermissions';
+
+interface EntryTileProps {
+  title: string;
+  desc: string;
+  icon: keyof typeof Ionicons.glyphMap;
+  color: string;
+  softBg: string;
+  onPress: () => void;
+}
+
+const EntryTile = React.memo<EntryTileProps>(function EntryTile({
+  title,
+  desc,
+  icon,
+  color,
+  softBg,
+  onPress,
+}) {
+  return (
+    <TouchableOpacity
+      style={styles.tile}
+      activeOpacity={0.78}
+      onPress={() => {
+        Haptics.selectionAsync().catch(() => {});
+        onPress();
+      }}
+    >
+      <View style={styles.tileTopRow}>
+        <View style={[styles.iconContainer, { backgroundColor: softBg }]}>
+          <Ionicons name={icon} size={24} color={color} />
+        </View>
+        <Ionicons name="chevron-forward" size={16} color={Theme.colors.textMuted} />
+      </View>
+      <Text style={styles.tileTitle} numberOfLines={2}>
+        {title}
+      </Text>
+      <Text style={styles.tileDesc} numberOfLines={2}>
+        {desc}
+      </Text>
+    </TouchableOpacity>
+  );
+});
 
 export default function DataEntryScreen() {
   const router = useRouter();
-  const { user, permissions } = useAuthStore();
-
-  const hasPermission = (action: string, resource: string) => {
-    if (user?.isOwner) return true;
-    const requiredPermission = `Permissions.${resource}.${action}`;
-    return permissions.includes(requiredPermission);
-  };
+  const { hasPermission } = usePermissions();
 
   const showReceipts = hasPermission('View', 'ReceiptVouchers');
   const showSales = hasPermission('View', 'Sales') || hasPermission('View', 'POSSales');
   const showSaleSupplies = hasPermission('View', 'SaleSupplies');
   const showPayments = hasPermission('View', 'PaymentVouchers');
   const showPurchases = hasPermission('View', 'Purchases');
-  const noDataEntryVisible = !showReceipts && !showSales && !showSaleSupplies && !showPayments && !showPurchases;
+  const showSaleReturns = hasPermission('View', 'SaleReturns') || showSales;
+  const showPurchaseReturns = hasPermission('View', 'PurchaseReturns') || showPurchases;
+  const noDataEntryVisible =
+    !showReceipts &&
+    !showSales &&
+    !showSaleSupplies &&
+    !showPayments &&
+    !showPurchases &&
+    !showSaleReturns &&
+    !showPurchaseReturns;
 
   return (
-    <SafeAreaView style={styles.safeArea}>
-      <ScrollView contentContainerStyle={styles.content}>
-        <Animated.View entering={FadeInDown.duration(600)} style={styles.header}>
+    <SafeAreaView style={styles.safeArea} edges={['top']}>
+      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+        <View style={styles.header}>
           <Text style={styles.title}>Data Entry</Text>
-          <Text style={styles.subtitle}>Manage your daily entries</Text>
-        </Animated.View>
+          <Text style={styles.subtitle}>Record daily vouchers &amp; transactions</Text>
+        </View>
 
-        <Animated.View entering={FadeInDown.delay(200).duration(600)}>
-          {showReceipts && (
-            <>
-              <TouchableOpacity 
-                style={styles.card}
-                onPress={() => router.push('/receipts')}
-              >
-                <View style={[styles.iconContainer, { backgroundColor: Theme.colors.primary + '20' }]}>
-                  <Ionicons name="document-text-outline" size={32} color={Theme.colors.primary} />
-                </View>
-                <View style={styles.cardContent}>
-                  <Text style={styles.cardTitle}>Receipt</Text>
-                  <Text style={styles.cardDesc}>View and manage cash or bank receipts</Text>
-                </View>
-                <Ionicons name="chevron-forward" size={24} color={Theme.colors.textSecondary} />
-              </TouchableOpacity>
+        {noDataEntryVisible ? (
+          <View style={styles.noAccessContainer}>
+            <Ionicons name="lock-closed-outline" size={44} color={Theme.colors.textMuted} />
+            <Text style={styles.noAccessText}>You do not have access to any data entries.</Text>
+          </View>
+        ) : (
+          <View style={styles.grid}>
+            {showReceipts && (
+              <>
+                <EntryTile
+                  title="Receipt"
+                  desc="Cash & bank receipts"
+                  icon="document-text-outline"
+                  color={Theme.colors.primary}
+                  softBg={Theme.colors.primarySoft}
+                  onPress={() => router.push('/receipts')}
+                />
+                <EntryTile
+                  title="Bulk Receipt"
+                  desc="Collect from multiple customers"
+                  icon="documents-outline"
+                  color={Theme.colors.success}
+                  softBg={Theme.colors.successSoft}
+                  onPress={() => router.push('/receipts/bulk')}
+                />
+              </>
+            )}
 
-              <TouchableOpacity 
-                style={styles.card}
-                onPress={() => router.push('/receipts/bulk')}
-              >
-                <View style={[styles.iconContainer, { backgroundColor: Theme.colors.success + '20' }]}>
-                  <Ionicons name="documents-outline" size={32} color={Theme.colors.success} />
-                </View>
-                <View style={styles.cardContent}>
-                  <Text style={styles.cardTitle}>Bulk Receipt</Text>
-                  <Text style={styles.cardDesc}>Create receipts for multiple customers at once</Text>
-                </View>
-                <Ionicons name="chevron-forward" size={24} color={Theme.colors.textSecondary} />
-              </TouchableOpacity>
-            </>
-          )}
+            {showSales && (
+              <>
+                <EntryTile
+                  title="Sale"
+                  desc="Customer sale vouchers"
+                  icon="pricetag-outline"
+                  color={Theme.colors.info}
+                  softBg={Theme.colors.infoSoft}
+                  onPress={() => router.push('/sales' as any)}
+                />
+                <EntryTile
+                  title="Daily Closing"
+                  desc="Physical stock & daily sales"
+                  icon="clipboard-outline"
+                  color={Theme.colors.secondary}
+                  softBg={Theme.colors.secondarySoft}
+                  onPress={() => router.push('/daily-stock-closings' as any)}
+                />
+              </>
+            )}
 
-          {showSales && (
-            <TouchableOpacity 
-              style={styles.card}
-              onPress={() => router.push('/sales' as any)}
-            >
-              <View style={[styles.iconContainer, { backgroundColor: Theme.colors.primary + '20' }]}>
-                <Ionicons name="pricetag-outline" size={32} color={Theme.colors.primary} />
-              </View>
-              <View style={styles.cardContent}>
-                <Text style={styles.cardTitle}>Sale</Text>
-                <Text style={styles.cardDesc}>Create and manage customer sale vouchers</Text>
-              </View>
-              <Ionicons name="chevron-forward" size={24} color={Theme.colors.textSecondary} />
-            </TouchableOpacity>
-          )}
+            {showSaleSupplies && (
+              <EntryTile
+                title="Sale Supply"
+                desc="Supply to multiple customers"
+                icon="car-outline"
+                color={Theme.colors.warning}
+                softBg={Theme.colors.warningSoft}
+                onPress={() => router.push('/sale-supplies')}
+              />
+            )}
 
-          {showSaleSupplies && (
-            <TouchableOpacity 
-              style={styles.card}
-              onPress={() => router.push('/sale-supplies')}
-            >
-              <View style={[styles.iconContainer, { backgroundColor: Theme.colors.warning + '20' }]}>
-                <Ionicons name="car-outline" size={32} color={Theme.colors.warning} />
-              </View>
-              <View style={styles.cardContent}>
-                <Text style={styles.cardTitle}>Sale Supply</Text>
-                <Text style={styles.cardDesc}>Supply items to multiple customers</Text>
-              </View>
-              <Ionicons name="chevron-forward" size={24} color={Theme.colors.textSecondary} />
-            </TouchableOpacity>
-          )}
+            {showPayments && (
+              <>
+                <EntryTile
+                  title="Payment"
+                  desc="Cash & bank payments"
+                  icon="wallet-outline"
+                  color={Theme.colors.danger}
+                  softBg={Theme.colors.dangerSoft}
+                  onPress={() => router.push('/payments')}
+                />
+                <EntryTile
+                  title="Expenses"
+                  desc="Daily shop & utility expenses"
+                  icon="cash-outline"
+                  color={Theme.colors.dangerDark}
+                  softBg={Theme.colors.dangerSoft}
+                  onPress={() => router.push('/expenses' as any)}
+                />
+              </>
+            )}
 
-          {showPayments && (
-            <TouchableOpacity 
-              style={styles.card}
-              onPress={() => router.push('/payments')}
-            >
-              <View style={[styles.iconContainer, { backgroundColor: Theme.colors.danger + '20' }]}>
-                <Ionicons name="wallet-outline" size={32} color={Theme.colors.danger} />
-              </View>
-              <View style={styles.cardContent}>
-                <Text style={styles.cardTitle}>Payment</Text>
-                <Text style={styles.cardDesc}>View and manage cash or bank payments</Text>
-              </View>
-              <Ionicons name="chevron-forward" size={24} color={Theme.colors.textSecondary} />
-            </TouchableOpacity>
-          )}
+            {showPurchases && (
+              <EntryTile
+                title="Purchase"
+                desc="Supplier purchase vouchers"
+                icon="cart-outline"
+                color={Theme.colors.purple}
+                softBg={Theme.colors.purpleSoft}
+                onPress={() => router.push('/purchases' as any)}
+              />
+            )}
 
-          {showPurchases && (
-            <TouchableOpacity 
-              style={styles.card}
-              onPress={() => router.push('/purchases' as any)}
-            >
-              <View style={[styles.iconContainer, { backgroundColor: Theme.colors.primary + '20' }]}>
-                <Ionicons name="cart-outline" size={32} color={Theme.colors.primary} />
-              </View>
-              <View style={styles.cardContent}>
-                <Text style={styles.cardTitle}>Purchase</Text>
-                <Text style={styles.cardDesc}>View and manage purchase vouchers</Text>
-              </View>
-              <Ionicons name="chevron-forward" size={24} color={Theme.colors.textSecondary} />
-            </TouchableOpacity>
-          )}
+            {showSaleReturns && (
+              <EntryTile
+                title="Sale Return"
+                desc="Customer returned items"
+                icon="return-down-back-outline"
+                color={Theme.colors.warningDark}
+                softBg={Theme.colors.warningSoft}
+                onPress={() => router.push('/sale-returns' as any)}
+              />
+            )}
 
-          {noDataEntryVisible && (
-            <View style={styles.noAccessContainer}>
-              <Ionicons name="lock-closed-outline" size={48} color={Theme.colors.textSecondary} />
-              <Text style={styles.noAccessText}>You do not have access to any data entries.</Text>
-            </View>
-          )}
-        </Animated.View>
+            {showPurchaseReturns && (
+              <EntryTile
+                title="Purchase Return"
+                desc="Return items to suppliers"
+                icon="return-up-back-outline"
+                color={Theme.colors.purple}
+                softBg={Theme.colors.purpleSoft}
+                onPress={() => router.push('/purchase-returns' as any)}
+              />
+            )}
+          </View>
+        )}
       </ScrollView>
     </SafeAreaView>
   );
@@ -154,48 +204,61 @@ const styles = StyleSheet.create({
   },
   content: {
     padding: Theme.spacing.md,
+    paddingBottom: 96,
   },
   header: {
-    marginBottom: Theme.spacing.xl,
-    marginTop: Theme.spacing.md,
+    marginBottom: Theme.spacing.md,
+    marginTop: Theme.spacing.xs,
   },
   title: {
-    ...Theme.typography.h1,
+    ...Theme.typography.h2,
     color: Theme.colors.text,
   },
   subtitle: {
-    ...Theme.typography.body,
+    fontSize: 13,
     color: Theme.colors.textSecondary,
-    marginTop: 4,
+    marginTop: 2,
   },
-  card: {
+  grid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    rowGap: 12,
+  },
+  tile: {
+    width: '48.2%',
+    backgroundColor: Theme.colors.surface,
+    padding: 14,
+    borderRadius: Theme.radii.lg,
+    borderWidth: 1,
+    borderColor: Theme.colors.borderSubtle,
+    minHeight: 124,
+    justifyContent: 'space-between',
+    ...Theme.shadows.xs,
+  },
+  tileTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: Theme.colors.white,
-    padding: Theme.spacing.md,
-    borderRadius: Theme.radii.lg,
-    marginBottom: Theme.spacing.md,
-    ...Theme.shadows.sm,
+    justifyContent: 'space-between',
+    marginBottom: 12,
   },
   iconContainer: {
-    width: 60,
-    height: 60,
-    borderRadius: 30,
+    width: 44,
+    height: 44,
+    borderRadius: Theme.radii.md,
     justifyContent: 'center',
     alignItems: 'center',
   },
-  cardContent: {
-    flex: 1,
-    marginLeft: Theme.spacing.md,
-  },
-  cardTitle: {
-    ...Theme.typography.h3,
+  tileTitle: {
+    fontSize: 15,
+    fontWeight: '700',
     color: Theme.colors.text,
   },
-  cardDesc: {
-    ...Theme.typography.caption,
+  tileDesc: {
+    fontSize: 12,
     color: Theme.colors.textSecondary,
-    marginTop: 2,
+    marginTop: 3,
+    lineHeight: 16,
   },
   noAccessContainer: {
     alignItems: 'center',
@@ -203,7 +266,7 @@ const styles = StyleSheet.create({
     paddingVertical: Theme.spacing.xl * 2,
   },
   noAccessText: {
-    ...Theme.typography.body,
+    fontSize: 15,
     color: Theme.colors.textSecondary,
     marginTop: Theme.spacing.md,
     textAlign: 'center',

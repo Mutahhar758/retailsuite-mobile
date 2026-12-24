@@ -4,12 +4,11 @@ import {
   Text,
   StyleSheet,
   ScrollView,
+  FlatList,
   TouchableOpacity,
   TextInput,
   Alert,
   ActivityIndicator,
-  KeyboardAvoidingView,
-  Platform,
   Modal
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -17,7 +16,6 @@ import { COA_PREFIXES } from '../../constants/chartOfAccountConstants';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import DateTimePicker from '@react-native-community/datetimepicker';
-import Animated, { FadeInDown, FadeInUp } from 'react-native-reanimated';
 import { Theme } from '../../constants/theme';
 import { extractErrorMessage } from '../../services/api';
 import { receiptService } from '../../services/receiptService';
@@ -25,6 +23,11 @@ import { chartOfAccountService, ChartOfAccountHeadDto } from '../../services/cha
 import { narrationService, NarrationDto } from '../../services/narrationService';
 import { reportService } from '../../services/reportService';
 import { supplyOrderService, SupplyOrder } from '../../services/supplyOrderService';
+import { KeyboardAwareContainer } from '../../components/ui/KeyboardAwareContainer';
+import { useDebounce } from '../../hooks/useDebounce';
+import { formatCurrency } from '../../utils/numberUtils';
+import { LOOKUP_STALE_TIME, queryClient, queryKeys } from '../../services/queryClient';
+import { useAppStore } from '../../store/appStore';
 import dayjs from 'dayjs';
 
 interface CustomerBalanceItem {
@@ -34,6 +37,49 @@ interface CustomerBalanceItem {
   paymentAmount: number;
   selected: boolean;
 }
+
+const BulkReceiptCustomerRow = React.memo<{
+  item: CustomerBalanceItem;
+  onToggle: (accountId: string) => void;
+  onAmountChange: (accountId: string, val: string) => void;
+}>(function BulkReceiptCustomerRow({ item, onToggle, onAmountChange }) {
+  return (
+  <View style={[styles.customerCard, item.selected && styles.customerCardSelected]}>
+    <TouchableOpacity
+      style={styles.checkboxContainer}
+      onPress={() => onToggle(item.accountId)}
+      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+    >
+      <Ionicons
+        name={item.selected ? 'checkbox' : 'square-outline'}
+        size={24}
+        color={item.selected ? Theme.colors.primary : Theme.colors.border}
+      />
+    </TouchableOpacity>
+
+    <View style={styles.customerInfo}>
+      <Text style={styles.customerName} numberOfLines={1}>
+        {item.name}
+      </Text>
+      <Text style={styles.customerCode}>{item.accountId}</Text>
+      <Text style={styles.customerBalance}>Owes: {formatCurrency(item.balance)}</Text>
+    </View>
+
+    <View style={styles.amountInputContainer}>
+      <Text style={styles.amountInputLabel}>Paid Amount</Text>
+      <TextInput
+        style={[styles.amountInput, !item.selected && styles.amountInputDisabled]}
+        keyboardType="numeric"
+        editable={item.selected}
+        placeholder={item.balance.toString()}
+        placeholderTextColor={Theme.colors.textSecondary}
+        value={item.paymentAmount.toString()}
+        onChangeText={(val) => onAmountChange(item.accountId, val)}
+      />
+    </View>
+  </View>
+  );
+});
 
 export default function BulkReceiptScreen() {
   const router = useRouter();
@@ -67,37 +113,6 @@ export default function BulkReceiptScreen() {
   const [selectModalType, setSelectModalType] = useState<'cashBank' | 'narration' | 'profile'>('cashBank');
   const [searchQuery, setSearchQuery] = useState('');
 
-  useEffect(() => {
-    fetchLookups();
-  }, []);
-
-  const fetchLookups = async () => {
-    try {
-      const [cbAccs, narrs, custAccs, orders] = await Promise.all([
-        chartOfAccountService.getCashBankAccounts(),
-        narrationService.getActiveNarrationsLookup(),
-        chartOfAccountService.getCustomerAccounts(),
-        supplyOrderService.getList()
-      ]);
-      setCashBankAccounts(cbAccs);
-      setNarrations(narrs);
-      setCustomerAccounts(custAccs);
-      setSupplyOrders(orders);
-      
-      // Default cash/bank if available
-      if (cbAccs.length > 0) {
-        setCashBankAccount(cbAccs[0].account);
-      }
-      
-      setLoading(false);
-      // Fetch balances for initial billingDate
-      fetchBalances(billingDate, custAccs);
-    } catch (error) {
-      Alert.alert('Error', 'Failed to load form lookup data.');
-      setLoading(false);
-    }
-  };
-
   const fetchBalances = async (targetDate: Date, accountsList: ChartOfAccountHeadDto[]) => {
     setFetchingBalances(true);
     try {
@@ -108,22 +123,25 @@ export default function BulkReceiptScreen() {
         toDate: toDateStr
       });
 
-      // Match balances with customer accounts to get account IDs
+      // O(1) Map lookup instead of O(N*M) accountsList.find()
+      const accountByNormalizedTitle = new Map<string, ChartOfAccountHeadDto>();
+      for (const acc of accountsList) {
+        accountByNormalizedTitle.set(acc.title.trim().toLowerCase(), acc);
+      }
+
       const mappedCustomers: CustomerBalanceItem[] = [];
-      
-      balanceData.forEach(b => {
-        // Find matching customer account by title/name (case insensitive)
-        const match = accountsList.find(a => a.title.trim().toLowerCase() === b.account.trim().toLowerCase());
+      for (const b of balanceData) {
+        const match = accountByNormalizedTitle.get(b.account.trim().toLowerCase());
         if (match && b.balance > 0) {
           mappedCustomers.push({
             accountId: match.account,
             name: match.title,
             balance: b.balance,
             paymentAmount: b.balance,
-            selected: false
+            selected: false,
           });
         }
-      });
+      }
 
       // Sort by customer name
       mappedCustomers.sort((a, b) => a.name.localeCompare(b.name));
@@ -137,6 +155,48 @@ export default function BulkReceiptScreen() {
       setFetchingBalances(false);
     }
   };
+
+  useEffect(() => {
+    const loadInitial = async () => {
+      try {
+        const tenantId = useAppStore.getState().currentTenantIdentifier;
+        const [cbAccs, narrs, custAccs, orders] = await Promise.all([
+          queryClient.fetchQuery({
+            queryKey: queryKeys.lookups.cashBankAccounts(tenantId),
+            queryFn: () => chartOfAccountService.getCashBankAccounts(),
+            staleTime: LOOKUP_STALE_TIME,
+          }),
+          queryClient.fetchQuery({
+            queryKey: queryKeys.lookups.narrations(tenantId),
+            queryFn: () => narrationService.getActiveNarrationsLookup(),
+            staleTime: LOOKUP_STALE_TIME,
+          }),
+          queryClient.fetchQuery({
+            queryKey: queryKeys.lookups.customerAccounts(tenantId),
+            queryFn: () => chartOfAccountService.getCustomerAccounts(),
+            staleTime: LOOKUP_STALE_TIME,
+          }),
+          supplyOrderService.getList(),
+        ]);
+        setCashBankAccounts(cbAccs || []);
+        setNarrations(narrs || []);
+        setCustomerAccounts(custAccs || []);
+        setSupplyOrders(orders || []);
+
+        if (cbAccs && cbAccs.length > 0) {
+          setCashBankAccount(cbAccs[0].account);
+        }
+
+        setLoading(false);
+        fetchBalances(billingDate, custAccs || []);
+      } catch {
+        Alert.alert('Error', 'Failed to load form lookup data.');
+        setLoading(false);
+      }
+    };
+    loadInitial();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleBillingDateChange = (newDate: Date) => {
     setBillingDate(newDate);
@@ -157,6 +217,48 @@ export default function BulkReceiptScreen() {
       setFetchingBalances(false);
     }
   };
+
+  useEffect(() => {
+    const loadInitial = async () => {
+      try {
+        const tenantId = useAppStore.getState().currentTenantIdentifier;
+        const [cbAccs, narrs, custAccs, orders] = await Promise.all([
+          queryClient.fetchQuery({
+            queryKey: queryKeys.lookups.cashBankAccounts(tenantId),
+            queryFn: () => chartOfAccountService.getCashBankAccounts(),
+            staleTime: LOOKUP_STALE_TIME,
+          }),
+          queryClient.fetchQuery({
+            queryKey: queryKeys.lookups.narrations(tenantId),
+            queryFn: () => narrationService.getActiveNarrationsLookup(),
+            staleTime: LOOKUP_STALE_TIME,
+          }),
+          queryClient.fetchQuery({
+            queryKey: queryKeys.lookups.customerAccounts(tenantId),
+            queryFn: () => chartOfAccountService.getCustomerAccounts(),
+            staleTime: LOOKUP_STALE_TIME,
+          }),
+          supplyOrderService.getList(),
+        ]);
+        setCashBankAccounts(cbAccs || []);
+        setNarrations(narrs || []);
+        setCustomerAccounts(custAccs || []);
+        setSupplyOrders(orders || []);
+
+        if (cbAccs && cbAccs.length > 0) {
+          setCashBankAccount(cbAccs[0].account);
+        }
+
+        setLoading(false);
+        fetchBalances(billingDate, custAccs || []);
+      } catch {
+        Alert.alert('Error', 'Failed to load form lookup data.');
+        setLoading(false);
+      }
+    };
+    loadInitial();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const filteredCustomers = useMemo(() => {
     if (selectedProfileId === 'ALL') {
@@ -184,18 +286,18 @@ export default function BulkReceiptScreen() {
     return filteredCustomers.length > 0 && filteredCustomers.every(c => c.selected);
   }, [filteredCustomers]);
 
-  const toggleSelectCustomer = (accountId: string) => {
-    setCustomers(prev => prev.map(c => 
-      c.accountId === accountId ? { ...c, selected: !c.selected } : c
-    ));
-  };
+  const toggleSelectCustomer = useCallback((accountId: string) => {
+    setCustomers((prev) =>
+      prev.map((c) => (c.accountId === accountId ? { ...c, selected: !c.selected } : c))
+    );
+  }, []);
 
-  const handlePaymentAmountChange = (accountId: string, val: string) => {
+  const handlePaymentAmountChange = useCallback((accountId: string, val: string) => {
     const num = parseFloat(val) || 0;
-    setCustomers(prev => prev.map(c => 
-      c.accountId === accountId ? { ...c, paymentAmount: num } : c
-    ));
-  };
+    setCustomers((prev) =>
+      prev.map((c) => (c.accountId === accountId ? { ...c, paymentAmount: num } : c))
+    );
+  }, []);
 
   const handleSelectAll = () => {
     const nextState = !isAllVisibleSelected;
@@ -278,6 +380,31 @@ export default function BulkReceiptScreen() {
     }
   };
 
+  const debouncedModalSearch = useDebounce(searchQuery.trim().toLowerCase(), 180);
+
+  const { selectedCustomersCount, totalReceiptAmount } = useMemo(() => {
+    let count = 0;
+    let total = 0;
+    for (const c of customers) {
+      if (c.selected) {
+        count += 1;
+        total += c.paymentAmount || 0;
+      }
+    }
+    return { selectedCustomersCount: count, totalReceiptAmount: total };
+  }, [customers]);
+
+  const renderCustomerRow = useCallback(
+    ({ item }: { item: CustomerBalanceItem }) => (
+      <BulkReceiptCustomerRow
+        item={item}
+        onToggle={toggleSelectCustomer}
+        onAmountChange={handlePaymentAmountChange}
+      />
+    ),
+    [toggleSelectCustomer, handlePaymentAmountChange]
+  );
+
   if (loading) {
     return (
       <View style={styles.centered}>
@@ -286,198 +413,163 @@ export default function BulkReceiptScreen() {
     );
   }
 
-  const selectedCustomersCount = customers.filter(c => c.selected).length;
-  const totalReceiptAmount = customers
-    .filter(c => c.selected)
-    .reduce((sum, c) => sum + (c.paymentAmount || 0), 0);
-
   return (
-    <SafeAreaView style={styles.safeArea}>
-      <KeyboardAvoidingView 
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 80}
-        style={styles.container}
-      >
-        <ScrollView 
-          style={styles.scrollView} 
+    <SafeAreaView style={styles.safeArea} edges={['bottom']}>
+      <KeyboardAwareContainer style={styles.container}>
+        <FlatList
+          data={fetchingBalances ? [] : filteredCustomers}
+          keyExtractor={(item) => item.accountId}
+          renderItem={renderCustomerRow}
+          style={styles.scrollView}
           contentContainerStyle={[styles.content, { paddingBottom: 120 }]}
           keyboardShouldPersistTaps="handled"
-        >
-          
-          {/* Master Details Section */}
-          <Animated.View entering={FadeInDown.duration(400)} style={styles.section}>
-            <Text style={styles.sectionTitle}>Bulk Details</Text>
-            
-            <View style={styles.row}>
-              {/* Receipt Date Picker */}
-              <View style={[styles.inputGroup, { flex: 1, marginRight: Theme.spacing.xs }]}>
-                <Text style={styles.label}>Receipt Date *</Text>
-                <TouchableOpacity style={styles.datePickerBtn} onPress={() => setShowDatePicker(true)}>
-                  <Text style={styles.dateText}>{dayjs(date).format('DD-MMM-YYYY')}</Text>
-                  <Ionicons name="calendar-outline" size={18} color={Theme.colors.textSecondary} />
-                </TouchableOpacity>
-                {showDatePicker && (
-                  <DateTimePicker
-                    value={date}
-                    mode="date"
-                    display="default"
-                    onChange={(event, selectedDate) => {
-                      setShowDatePicker(false);
-                      if (selectedDate) setDate(selectedDate);
-                    }}
+          initialNumToRender={12}
+          maxToRenderPerBatch={12}
+          windowSize={7}
+          removeClippedSubviews
+          ListHeaderComponent={
+            <>
+              {/* Master Details Section */}
+              <View style={styles.section}>
+                <Text style={styles.sectionTitle}>Bulk Details</Text>
+                
+                <View style={styles.row}>
+                  {/* Receipt Date Picker */}
+                  <View style={[styles.inputGroup, { flex: 1, marginRight: Theme.spacing.xs }]}>
+                    <Text style={styles.label}>Receipt Date *</Text>
+                    <TouchableOpacity style={styles.datePickerBtn} onPress={() => setShowDatePicker(true)}>
+                      <Text style={styles.dateText}>{dayjs(date).format('DD-MMM-YYYY')}</Text>
+                      <Ionicons name="calendar-outline" size={18} color={Theme.colors.textSecondary} />
+                    </TouchableOpacity>
+                    {showDatePicker && (
+                      <DateTimePicker
+                        value={date}
+                        mode="date"
+                        display="default"
+                        onChange={(event, selectedDate) => {
+                          setShowDatePicker(false);
+                          if (selectedDate) setDate(selectedDate);
+                        }}
+                      />
+                    )}
+                  </View>
+
+                  {/* Billing Month Picker */}
+                  <View style={[styles.inputGroup, { flex: 1, marginLeft: Theme.spacing.xs }]}>
+                    <Text style={styles.label}>Bill Month *</Text>
+                    <TouchableOpacity 
+                      style={styles.datePickerBtn} 
+                      onPress={() => {
+                        setSelectedYear(billingDate.getFullYear());
+                        setMonthModalVisible(true);
+                      }}
+                    >
+                      <Text style={styles.dateText}>{dayjs(billingDate).format('MMMM-YYYY')}</Text>
+                      <Ionicons name="calendar-outline" size={18} color={Theme.colors.textSecondary} />
+                    </TouchableOpacity>
+                  </View>
+                </View>
+
+                {/* Cash/Bank Account Selector */}
+                <View style={styles.inputGroup}>
+                  <Text style={styles.label}>Debit Cash/Bank Account *</Text>
+                  <TouchableOpacity 
+                    style={styles.pickerContainer}
+                    onPress={() => openSelectModal('cashBank')}
+                  >
+                    <Text style={[styles.selectorText, !cashBankAccount && { color: Theme.colors.textSecondary }]}>
+                      {cashBankAccount ? cashBankAccounts.find(a => a.account === cashBankAccount)?.title || cashBankAccount : 'Select Account'}
+                    </Text>
+                    <Ionicons name="chevron-down" size={20} color={Theme.colors.textSecondary} />
+                  </TouchableOpacity>
+                </View>
+
+                {/* Narration Selector */}
+                <View style={styles.inputGroup}>
+                  <Text style={styles.label}>Narration Template</Text>
+                  <TouchableOpacity 
+                    style={styles.pickerContainer}
+                    onPress={() => openSelectModal('narration')}
+                  >
+                    <Text style={[styles.selectorText, !narration && { color: Theme.colors.textSecondary }]}>
+                      {narration ? narrations.find(n => n.code === narration)?.title || narration : 'Select Narration'}
+                    </Text>
+                    <Ionicons name="chevron-down" size={20} color={Theme.colors.textSecondary} />
+                  </TouchableOpacity>
+                </View>
+
+                {/* Custom Remarks */}
+                <View style={styles.inputGroup}>
+                  <Text style={styles.label}>Voucher Remarks / Narration</Text>
+                  <TextInput
+                    style={styles.textInput}
+                    placeholder="Defaults to: Monthly Bill Collection for [Month]"
+                    placeholderTextColor={Theme.colors.textSecondary}
+                    value={remarks}
+                    onChangeText={setRemarks}
                   />
-                )}
+                </View>
               </View>
 
-              {/* Billing Month Picker */}
-              <View style={[styles.inputGroup, { flex: 1, marginLeft: Theme.spacing.xs }]}>
-                <Text style={styles.label}>Bill Month *</Text>
-                <TouchableOpacity 
-                  style={styles.datePickerBtn} 
-                  onPress={() => {
-                    setSelectedYear(billingDate.getFullYear());
-                    setMonthModalVisible(true);
-                  }}
-                >
-                  <Text style={styles.dateText}>{dayjs(billingDate).format('MMMM-YYYY')}</Text>
-                  <Ionicons name="calendar-outline" size={18} color={Theme.colors.textSecondary} />
-                </TouchableOpacity>
+              {/* Customers List Header */}
+              <View style={[styles.section, { paddingBottom: Theme.spacing.sm, marginBottom: Theme.spacing.sm }]}>
+                <View style={styles.listHeaderRow}>
+                  <View>
+                    <Text style={styles.sectionTitle}>Customer Balances</Text>
+                    {selectedProfileId !== 'ALL' && (
+                      <Text style={styles.filterSubText}>
+                        Showing {filteredCustomers.length} of {customers.length} customers
+                      </Text>
+                    )}
+                  </View>
+                  {fetchingBalances ? (
+                    <ActivityIndicator size="small" color={Theme.colors.primary} />
+                  ) : (
+                    <TouchableOpacity style={styles.selectAllBtn} onPress={handleSelectAll}>
+                      <Ionicons 
+                        name={isAllVisibleSelected ? "checkbox" : "square-outline"} 
+                        size={20} 
+                        color={isAllVisibleSelected ? Theme.colors.primary : Theme.colors.textSecondary} 
+                      />
+                      <Text style={[styles.selectAllText, isAllVisibleSelected && { color: Theme.colors.primary }]}>Select All</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+
+                {/* Profile Filter Dropdown */}
+                <View style={[styles.inputGroup, { marginBottom: 4 }]}>
+                  <Text style={styles.label}>Filter by Profile</Text>
+                  <TouchableOpacity 
+                    style={styles.pickerContainer}
+                    onPress={() => openSelectModal('profile')}
+                  >
+                    <Text style={styles.selectorText}>
+                      {selectedProfileId === 'ALL' ? 'ALL' : supplyOrders.find(o => o.id === selectedProfileId)?.title || 'ALL'}
+                    </Text>
+                    <Ionicons name="chevron-down" size={20} color={Theme.colors.textSecondary} />
+                  </TouchableOpacity>
+                </View>
               </View>
-            </View>
-
-            {/* Cash/Bank Account Selector */}
-            <View style={styles.inputGroup}>
-              <Text style={styles.label}>Debit Cash/Bank Account *</Text>
-              <TouchableOpacity 
-                style={styles.pickerContainer}
-                onPress={() => openSelectModal('cashBank')}
-              >
-                <Text style={[styles.selectorText, !cashBankAccount && { color: Theme.colors.textSecondary }]}>
-                  {cashBankAccount ? cashBankAccounts.find(a => a.account === cashBankAccount)?.title || cashBankAccount : 'Select Account'}
-                </Text>
-                <Ionicons name="chevron-down" size={20} color={Theme.colors.textSecondary} />
-              </TouchableOpacity>
-            </View>
-
-            {/* Narration Selector */}
-            <View style={styles.inputGroup}>
-              <Text style={styles.label}>Narration Template</Text>
-              <TouchableOpacity 
-                style={styles.pickerContainer}
-                onPress={() => openSelectModal('narration')}
-              >
-                <Text style={[styles.selectorText, !narration && { color: Theme.colors.textSecondary }]}>
-                  {narration ? narrations.find(n => n.code === narration)?.title || narration : 'Select Narration'}
-                </Text>
-                <Ionicons name="chevron-down" size={20} color={Theme.colors.textSecondary} />
-              </TouchableOpacity>
-            </View>
-
-            {/* Custom Remarks */}
-            <View style={styles.inputGroup}>
-              <Text style={styles.label}>Voucher Remarks / Narration</Text>
-              <TextInput
-                style={styles.textInput}
-                placeholder="Defaults to: Monthly Bill Collection for [Month]"
-                placeholderTextColor={Theme.colors.textSecondary}
-                value={remarks}
-                onChangeText={setRemarks}
-              />
-            </View>
-          </Animated.View>
-
-          {/* Customers List Section */}
-          <Animated.View entering={FadeInDown.delay(200).duration(400)} style={[styles.section, { paddingBottom: 0 }]}>
-            <View style={styles.listHeaderRow}>
-              <View>
-                <Text style={styles.sectionTitle}>Customer Balances</Text>
-                {selectedProfileId !== 'ALL' && (
-                  <Text style={styles.filterSubText}>
-                    Showing {filteredCustomers.length} of {customers.length} customers
-                  </Text>
-                )}
-              </View>
-              {fetchingBalances ? (
-                <ActivityIndicator size="small" color={Theme.colors.primary} />
-              ) : (
-                <TouchableOpacity style={styles.selectAllBtn} onPress={handleSelectAll}>
-                  <Ionicons 
-                    name={isAllVisibleSelected ? "checkbox" : "square-outline"} 
-                    size={20} 
-                    color={isAllVisibleSelected ? Theme.colors.primary : Theme.colors.textSecondary} 
-                  />
-                  <Text style={[styles.selectAllText, isAllVisibleSelected && { color: Theme.colors.primary }]}>Select All</Text>
-                </TouchableOpacity>
-              )}
-            </View>
-
-            {/* Profile Filter Dropdown */}
-            <View style={[styles.inputGroup, { marginBottom: Theme.spacing.md }]}>
-              <Text style={styles.label}>Filter by Profile</Text>
-              <TouchableOpacity 
-                style={styles.pickerContainer}
-                onPress={() => openSelectModal('profile')}
-              >
-                <Text style={styles.selectorText}>
-                  {selectedProfileId === 'ALL' ? 'ALL' : supplyOrders.find(o => o.id === selectedProfileId)?.title || 'ALL'}
-                </Text>
-                <Ionicons name="chevron-down" size={20} color={Theme.colors.textSecondary} />
-              </TouchableOpacity>
-            </View>
-
-            {fetchingBalances ? (
+            </>
+          }
+          ListEmptyComponent={
+            fetchingBalances ? (
               <View style={styles.innerLoading}>
                 <ActivityIndicator size="large" color={Theme.colors.primary} />
                 <Text style={styles.loadingText}>Fetching customer balances...</Text>
               </View>
-            ) : filteredCustomers.length === 0 ? (
+            ) : (
               <View style={styles.emptyContainer}>
                 <Ionicons name="checkmark-circle-outline" size={48} color={Theme.colors.success} />
                 <Text style={styles.emptyText}>
-                  {selectedProfileId === 'ALL' 
-                    ? 'All customer bills are clear for this month!' 
+                  {selectedProfileId === 'ALL'
+                    ? 'All customer bills are clear for this month!'
                     : 'No outstanding balances for customers in this profile.'}
                 </Text>
               </View>
-            ) : (
-              <View style={styles.customerList}>
-                {filteredCustomers.map((item) => (
-                  <View key={item.accountId} style={[styles.customerCard, item.selected && styles.customerCardSelected]}>
-                    <TouchableOpacity 
-                      style={styles.checkboxContainer} 
-                      onPress={() => toggleSelectCustomer(item.accountId)}
-                    >
-                      <Ionicons 
-                        name={item.selected ? "checkbox" : "square-outline"} 
-                        size={24} 
-                        color={item.selected ? Theme.colors.primary : Theme.colors.border} 
-                      />
-                    </TouchableOpacity>
-
-                    <View style={styles.customerInfo}>
-                      <Text style={styles.customerName}>{item.name}</Text>
-                      <Text style={styles.customerCode}>{item.accountId}</Text>
-                      <Text style={styles.customerBalance}>Owes: Rs. {item.balance.toLocaleString()}</Text>
-                    </View>
-
-                    <View style={styles.amountInputContainer}>
-                      <Text style={styles.amountInputLabel}>Paid Amount</Text>
-                      <TextInput
-                        style={[styles.amountInput, !item.selected && styles.amountInputDisabled]}
-                        keyboardType="numeric"
-                        editable={item.selected}
-                        placeholder={item.balance.toString()}
-                        placeholderTextColor={Theme.colors.textSecondary}
-                        value={item.paymentAmount.toString()}
-                        onChangeText={(val) => handlePaymentAmountChange(item.accountId, val)}
-                      />
-                    </View>
-                  </View>
-                ))}
-              </View>
-            )}
-          </Animated.View>
-        </ScrollView>
+            )
+          }
+        />
 
         {/* Premium Total & Save Footer */}
         <View style={styles.footer}>
@@ -539,7 +631,7 @@ export default function BulkReceiptScreen() {
 
               <ScrollView keyboardShouldPersistTaps="handled">
                 {selectModalType === 'cashBank' && cashBankAccounts
-                  .filter(a => a.title.toLowerCase().includes(searchQuery.toLowerCase()) || a.account.toLowerCase().includes(searchQuery.toLowerCase()))
+                  .filter(a => !debouncedModalSearch || a.title.toLowerCase().includes(debouncedModalSearch) || a.account.toLowerCase().includes(debouncedModalSearch))
                   .map(a => (
                   <TouchableOpacity key={a.account} style={styles.modalListItem} onPress={() => handleSelect(a.account)}>
                     <Text style={styles.modalListItemText}>{a.title}</Text>
@@ -547,7 +639,7 @@ export default function BulkReceiptScreen() {
                   </TouchableOpacity>
                 ))}
                 {selectModalType === 'narration' && narrations
-                  .filter(n => n.title.toLowerCase().includes(searchQuery.toLowerCase()))
+                  .filter(n => !debouncedModalSearch || n.title.toLowerCase().includes(debouncedModalSearch))
                   .map(n => (
                   <TouchableOpacity key={n.code} style={styles.modalListItem} onPress={() => handleSelect(n.code)}>
                     <Text style={styles.modalListItemText}>{n.title}</Text>
@@ -560,7 +652,7 @@ export default function BulkReceiptScreen() {
                       <Text style={styles.modalListItemSub}>Show all customers</Text>
                     </TouchableOpacity>
                     {supplyOrders
-                      .filter(o => o.title.toLowerCase().includes(searchQuery.toLowerCase()))
+                      .filter(o => !debouncedModalSearch || o.title.toLowerCase().includes(debouncedModalSearch))
                       .map(o => (
                       <TouchableOpacity key={o.id} style={styles.modalListItem} onPress={() => handleSelect(o.id)}>
                         <Text style={styles.modalListItemText}>{o.title}</Text>
@@ -573,7 +665,7 @@ export default function BulkReceiptScreen() {
           </View>
         </Modal>
 
-      </KeyboardAvoidingView>
+      </KeyboardAwareContainer>
 
       {/* Premium Custom Month & Year Picker Modal */}
       <Modal visible={monthModalVisible} animationType="fade" transparent={true}>

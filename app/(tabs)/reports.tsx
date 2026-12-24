@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   View,
   Text,
@@ -21,6 +21,8 @@ import * as Haptics from 'expo-haptics';
 import { Theme } from '../../constants/theme';
 import { useAuthStore } from '../../store/authStore';
 import { useAppStore } from '../../store/appStore';
+import { usePermissions } from '../../hooks/usePermissions';
+import { LOOKUP_STALE_TIME, queryClient, queryKeys } from '../../services/queryClient';
 import {
   reportService,
   AccountStatementLine,
@@ -233,24 +235,35 @@ const ALL_REPORTS: ReportMeta[] = [
 ];
 
 export default function ReportsScreen() {
-  const { user, permissions } = useAuthStore();
-  const { licenses, currentTenantIdentifier } = useAppStore();
-  const currentOrg = licenses.find(l => l.tenantIdentifier === currentTenantIdentifier);
-  const IsWandaFeature = currentOrg?.hasVariablePackFeature ?? false;
+  const { isOwner, permissions } = usePermissions();
+  const isWandaFeature = useAppStore((s) => {
+    const org = s.licenses.find((l) => l.tenantIdentifier === s.currentTenantIdentifier);
+    return org?.hasVariablePackFeature ?? false;
+  });
+  const IsWandaFeature = isWandaFeature;
 
-  const hasPermission = (permission: string) => {
-    if (user?.isOwner || (user as any)?.IsOwner) return true;
-    if (permissions.includes('Permissions.Reports.View')) return true;
-    if (permissions.includes(permission)) return true;
-    if (permission === 'Permissions.PurchaseSupplyComparison.View' && permissions.includes('Permissions.MilkComparison.View')) return true;
-    if (
-      (permission === 'Permissions.ProfitByCustomer.View' || permission === 'Permissions.ProfitByItem.View') &&
-      permissions.includes('Permissions.IncomeSummary.View')
-    ) {
-      return true;
-    }
-    return false;
-  };
+  const hasPermission = useCallback(
+    (permission: string) => {
+      if (isOwner) return true;
+      if (permissions.includes('Permissions.Reports.View')) return true;
+      if (permissions.includes(permission)) return true;
+      if (
+        permission === 'Permissions.PurchaseSupplyComparison.View' &&
+        permissions.includes('Permissions.MilkComparison.View')
+      ) {
+        return true;
+      }
+      if (
+        (permission === 'Permissions.ProfitByCustomer.View' ||
+          permission === 'Permissions.ProfitByItem.View') &&
+        permissions.includes('Permissions.IncomeSummary.View')
+      ) {
+        return true;
+      }
+      return false;
+    },
+    [isOwner, permissions]
+  );
 
   const allowedReports = useMemo(() => {
     return ALL_REPORTS
@@ -274,7 +287,7 @@ export default function ReportsScreen() {
         }
         return r;
       });
-  }, [permissions, user, IsWandaFeature]);
+  }, [hasPermission, IsWandaFeature]);
 
   // Active Category & Report Selection
   const [selectedCategory, setSelectedCategory] = useState<ReportCategory>('accounts');
@@ -456,12 +469,35 @@ export default function ReportsScreen() {
   useEffect(() => {
     const loadLookups = async () => {
       try {
+        const tenantId = useAppStore.getState().currentTenantIdentifier;
         const [allAccounts, customersRes, vendorsRes, itemsRes, categoriesRes, defaultFormatSetting] = await Promise.all([
-          chartOfAccountService.getActiveAccounts(),
-          chartOfAccountService.getCustomerAccounts(),
-          chartOfAccountService.getSupplierAccounts().catch(() => []),
-          inventoryService.getItemsLookup(),
-          itemCategoryService.getActiveItemCategoriesLookup(),
+          queryClient.fetchQuery({
+            queryKey: ['lookups', tenantId, 'activeAccounts'],
+            queryFn: () => chartOfAccountService.getActiveAccounts(),
+            staleTime: LOOKUP_STALE_TIME,
+          }),
+          queryClient.fetchQuery({
+            queryKey: queryKeys.lookups.customerAccounts(tenantId),
+            queryFn: () => chartOfAccountService.getCustomerAccounts(),
+            staleTime: LOOKUP_STALE_TIME,
+          }),
+          queryClient
+            .fetchQuery({
+              queryKey: queryKeys.lookups.supplierAccounts(tenantId),
+              queryFn: () => chartOfAccountService.getSupplierAccounts(),
+              staleTime: LOOKUP_STALE_TIME,
+            })
+            .catch(() => []),
+          queryClient.fetchQuery({
+            queryKey: queryKeys.lookups.items(tenantId, false),
+            queryFn: () => inventoryService.getItemsLookup(),
+            staleTime: LOOKUP_STALE_TIME,
+          }),
+          queryClient.fetchQuery({
+            queryKey: queryKeys.lookups.itemCategories(tenantId),
+            queryFn: () => itemCategoryService.getActiveItemCategoriesLookup(),
+            staleTime: LOOKUP_STALE_TIME,
+          }),
           settingService.getSettingByKey('Bill.DefaultFormat').catch(() => null),
         ]);
         if (defaultFormatSetting?.value) {

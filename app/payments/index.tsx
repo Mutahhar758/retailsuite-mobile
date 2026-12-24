@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useMemo } from 'react';
 import {
   View,
   Text,
@@ -6,106 +6,151 @@ import {
   FlatList,
   TouchableOpacity,
   ActivityIndicator,
-  RefreshControl
+  RefreshControl,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter, useFocusEffect } from 'expo-router';
+import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import Animated, { FadeInUp, FadeInDown } from 'react-native-reanimated';
+import { useInfiniteQuery } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { Theme } from '../../constants/theme';
+import { useAppStore } from '../../store/appStore';
+import { useDebounce } from '../../hooks/useDebounce';
+import { queryKeys } from '../../services/queryClient';
 import { paymentService, PaymentDto } from '../../services/paymentService';
+import { formatCurrency } from '../../utils/numberUtils';
+import {
+  EmptyState,
+  ErrorState,
+  FloatingActionButton,
+  ScreenSearchBar,
+} from '../../components/ui/ListPrimitives';
+import { ListRowSkeleton } from '../../components/ui/Skeleton';
+
+const PAGE_SIZE = 20;
+
+const PaymentCard = React.memo<{
+  item: PaymentDto;
+  onPress: (voucherNo: string) => void;
+}>(function PaymentCard({ item, onPress }) {
+  return (
+  <TouchableOpacity
+    style={styles.card}
+    activeOpacity={0.75}
+    onPress={() => onPress(item.voucherNo)}
+  >
+    <View style={styles.cardHeader}>
+      <View style={styles.voucherBadge}>
+        <Text style={styles.voucherNo}>PV-{String(item.voucherNo).padStart(5, '0')}</Text>
+      </View>
+      <Text style={styles.date}>{dayjs(item.date).format('DD MMM YYYY')}</Text>
+    </View>
+    <View style={styles.cardBody}>
+      <Text style={styles.narration} numberOfLines={1}>
+        {item.narration || 'No narration'}
+      </Text>
+      <Text style={styles.amount}>{formatCurrency(item.amount)}</Text>
+    </View>
+    <View style={styles.cardFooter}>
+      <View style={{ flex: 1 }}>
+        <View style={styles.infoRow}>
+          <Ionicons
+            name="add-circle-outline"
+            size={13}
+            color={Theme.colors.textMuted}
+            style={styles.infoIcon}
+          />
+          <Text style={styles.infoText} numberOfLines={1}>
+            {item.createdBy || 'System'} · {dayjs(item.createdOn).format('DD-MMM-YYYY hh:mm A')}
+          </Text>
+        </View>
+        {!!item.lastModifiedBy && (
+          <View style={styles.infoRow}>
+            <Ionicons
+              name="create-outline"
+              size={13}
+              color={Theme.colors.textMuted}
+              style={styles.infoIcon}
+            />
+            <Text style={styles.infoText} numberOfLines={1}>
+              Edited: {item.lastModifiedBy} ·{' '}
+              {dayjs(item.lastModifiedOn).format('DD-MMM-YYYY hh:mm A')}
+            </Text>
+          </View>
+        )}
+      </View>
+      <Ionicons name="chevron-forward" size={16} color={Theme.colors.textMuted} />
+    </View>
+  </TouchableOpacity>
+  );
+});
 
 export default function PaymentsListScreen() {
   const router = useRouter();
-  const [payments, setPayments] = useState<PaymentDto[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [page, setPage] = useState(1);
-  const [hasMore, setHasMore] = useState(true);
+  const tenantId = useAppStore((s) => s.currentTenantIdentifier);
+  const [searchQuery, setSearchQuery] = useState('');
+  const debouncedSearch = useDebounce(searchQuery.trim().toLowerCase(), 200);
 
-  const PAGE_SIZE = 20;
+  const paymentsQuery = useInfiniteQuery({
+    queryKey: queryKeys.lists.payments(tenantId),
+    initialPageParam: 1,
+    queryFn: ({ pageParam }) => paymentService.getList({ pageNumber: pageParam, pageSize: PAGE_SIZE }),
+    getNextPageParam: (lastPage, allPages) =>
+      allPages.length < (lastPage.totalPages || 0) ? allPages.length + 1 : undefined,
+  });
 
-  const fetchPayments = useCallback(async (pageNumber = 1) => {
-    try {
-      const result = await paymentService.getList({ pageNumber, pageSize: PAGE_SIZE });
-      setPayments(prev => {
-        if (pageNumber === 1) return result.data;
-        const seen = new Set(prev.map(p => p.voucherNo));
-        return [...prev, ...result.data.filter(p => !seen.has(p.voucherNo))];
-      });
-      setPage(pageNumber);
-      setHasMore(pageNumber < result.totalPages);
-    } catch (error) {
-      console.error('Failed to fetch payments', error);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-      setLoadingMore(false);
+  const payments = useMemo(() => {
+    const pages = paymentsQuery.data?.pages ?? [];
+    const seen = new Set<string>();
+    const merged: PaymentDto[] = [];
+    for (const p of pages) {
+      for (const row of p.data || []) {
+        if (!seen.has(row.voucherNo)) {
+          seen.add(row.voucherNo);
+          merged.push(row);
+        }
+      }
     }
-  }, []);
+    if (!debouncedSearch) return merged;
+    return merged.filter(
+      (p) =>
+        p.voucherNo.toLowerCase().includes(debouncedSearch) ||
+        (p.narration && p.narration.toLowerCase().includes(debouncedSearch)) ||
+        (p.createdBy && p.createdBy.toLowerCase().includes(debouncedSearch))
+    );
+  }, [paymentsQuery.data, debouncedSearch]);
 
-  useFocusEffect(
-    useCallback(() => {
-      fetchPayments(1);
-    }, [fetchPayments])
+  const handleOpen = useCallback(
+    (voucherNo: string) => router.push(`/payments/${voucherNo}`),
+    [router]
   );
 
-  const onRefresh = () => {
-    setRefreshing(true);
-    fetchPayments(1);
-  };
-
-  const onEndReached = () => {
-    if (loading || refreshing || loadingMore || !hasMore) return;
-    setLoadingMore(true);
-    fetchPayments(page + 1);
-  };
-
-  const renderItem = ({ item, index }: { item: PaymentDto; index: number }) => (
-    <Animated.View entering={FadeInUp.delay(index * 50).duration(400)}>
-      <TouchableOpacity 
-        style={styles.card} 
-        onPress={() => router.push(`/payments/${item.voucherNo}`)}
-      >
-        <View style={styles.cardHeader}>
-          <Text style={styles.voucherNo}>PV-{String(item.voucherNo).padStart(5, '0')}</Text>
-          <Text style={styles.date}>{new Date(item.date).toLocaleDateString()}</Text>
-        </View>
-        <View style={styles.cardBody}>
-          <Text style={styles.narration} numberOfLines={1}>{item.narration || 'No narration'}</Text>
-          <Text style={styles.amount}>Rs. {item.amount.toLocaleString(undefined, { minimumFractionDigits: 0 })}</Text>
-        </View>
-        <View style={styles.cardFooter}>
-          <View style={{ flex: 1 }}>
-            <View style={styles.infoRow}>
-              <Ionicons name="add-circle-outline" size={13} color={Theme.colors.textSecondary} style={styles.infoIcon} />
-              <Text style={styles.infoText}>
-                Created: {item.createdBy || 'System'} | {dayjs(item.createdOn).format('DD-MMM-YYYY hh:mm A')}
-              </Text>
-            </View>
-            {!!item.lastModifiedBy && (
-              <View style={styles.infoRow}>
-                <Ionicons name="create-outline" size={13} color={Theme.colors.textSecondary} style={styles.infoIcon} />
-                <Text style={styles.infoText}>
-                  Modified: {item.lastModifiedBy} | {dayjs(item.lastModifiedOn).format('DD-MMM-YYYY hh:mm A')}
-                </Text>
-              </View>
-            )}
-          </View>
-          <Ionicons name="chevron-forward" size={16} color={Theme.colors.textSecondary} />
-        </View>
-      </TouchableOpacity>
-    </Animated.View>
+  const renderItem = useCallback(
+    ({ item }: { item: PaymentDto }) => <PaymentCard item={item} onPress={handleOpen} />,
+    [handleOpen]
   );
+
+  const onEndReached = useCallback(() => {
+    if (paymentsQuery.hasNextPage && !paymentsQuery.isFetchingNextPage) {
+      paymentsQuery.fetchNextPage();
+    }
+  }, [paymentsQuery]);
 
   return (
-    <SafeAreaView style={styles.safeArea}>
-      {loading ? (
-        <View style={styles.centered}>
-          <ActivityIndicator size="large" color={Theme.colors.primary} />
-        </View>
+    <SafeAreaView style={styles.safeArea} edges={['bottom']}>
+      <ScreenSearchBar
+        value={searchQuery}
+        onChangeText={setSearchQuery}
+        placeholder="Search voucher # or narration..."
+      />
+
+      {paymentsQuery.isPending ? (
+        <ListRowSkeleton count={7} />
+      ) : paymentsQuery.isError && payments.length === 0 ? (
+        <ErrorState
+          message="Could not load payment vouchers."
+          onRetry={() => paymentsQuery.refetch()}
+        />
       ) : (
         <FlatList
           data={payments}
@@ -113,28 +158,44 @@ export default function PaymentsListScreen() {
           renderItem={renderItem}
           contentContainerStyle={styles.listContainer}
           onEndReached={onEndReached}
-          onEndReachedThreshold={0.5}
-          ListFooterComponent={loadingMore ? <ActivityIndicator size="small" color={Theme.colors.primary} style={{ marginVertical: 16 }} /> : undefined}
+          onEndReachedThreshold={0.4}
+          initialNumToRender={10}
+          maxToRenderPerBatch={10}
+          windowSize={7}
+          removeClippedSubviews
+          ListFooterComponent={
+            paymentsQuery.isFetchingNextPage ? (
+              <ActivityIndicator size="small" color={Theme.colors.primary} style={{ marginVertical: 16 }} />
+            ) : undefined
+          }
           refreshControl={
-            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Theme.colors.primary} />
+            <RefreshControl
+              refreshing={paymentsQuery.isRefetching && !paymentsQuery.isFetchingNextPage}
+              onRefresh={() => {
+                paymentsQuery.refetch();
+              }}
+              tintColor={Theme.colors.primary}
+              colors={[Theme.colors.primary]}
+            />
           }
           ListEmptyComponent={
-            <View style={styles.emptyContainer}>
-              <Ionicons name="document-text-outline" size={64} color={Theme.colors.border} />
-              <Text style={styles.emptyText}>No payments found.</Text>
-            </View>
+            <EmptyState
+              icon="wallet-outline"
+              title={debouncedSearch ? 'No matching payments' : 'No payments yet'}
+              subtitle={
+                debouncedSearch
+                  ? 'Try another voucher # or narration.'
+                  : 'Tap + below to create your first payment voucher.'
+              }
+            />
           }
         />
       )}
 
-      <Animated.View entering={FadeInDown.delay(300).duration(500)} style={styles.fabContainer}>
-        <TouchableOpacity
-          style={styles.fab}
-          onPress={() => router.push('/payments/new')}
-        >
-          <Ionicons name="add" size={30} color={Theme.colors.white} />
-        </TouchableOpacity>
-      </Animated.View>
+      <FloatingActionButton
+        accessibilityLabel="Create new payment"
+        onPress={() => router.push('/payments/new')}
+      />
     </SafeAreaView>
   );
 }
@@ -144,50 +205,57 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: Theme.colors.background,
   },
-  centered: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
   listContainer: {
     padding: Theme.spacing.md,
     paddingBottom: 100,
   },
   card: {
-    backgroundColor: Theme.colors.white,
+    backgroundColor: Theme.colors.surface,
     borderRadius: Theme.radii.lg,
     padding: Theme.spacing.md,
-    marginBottom: Theme.spacing.sm,
-    ...Theme.shadows.sm,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: Theme.colors.borderSubtle,
+    ...Theme.shadows.xs,
   },
   cardHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    marginBottom: Theme.spacing.xs,
+    alignItems: 'center',
+    marginBottom: 8,
+  },
+  voucherBadge: {
+    backgroundColor: Theme.colors.dangerSoft,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: Theme.radii.xs,
   },
   voucherNo: {
-    ...Theme.typography.bodyMedium,
-    color: Theme.colors.primary,
+    fontSize: 12,
+    color: Theme.colors.dangerDark,
     fontWeight: '700',
   },
   date: {
-    ...Theme.typography.small,
+    fontSize: 12,
     color: Theme.colors.textSecondary,
+    fontWeight: '500',
   },
   cardBody: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: Theme.spacing.sm,
+    marginBottom: 10,
+    gap: 10,
   },
   narration: {
-    ...Theme.typography.body,
+    fontSize: 15,
+    fontWeight: '500',
     color: Theme.colors.text,
     flex: 1,
-    marginRight: Theme.spacing.sm,
   },
   amount: {
-    ...Theme.typography.h3,
+    fontSize: 16,
+    fontWeight: '700',
     color: Theme.colors.danger,
   },
   cardFooter: {
@@ -195,8 +263,8 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     borderTopWidth: 1,
-    borderTopColor: Theme.colors.background,
-    paddingTop: Theme.spacing.xs,
+    borderTopColor: Theme.colors.borderSubtle,
+    paddingTop: 8,
   },
   infoRow: {
     flexDirection: 'row',
@@ -207,33 +275,8 @@ const styles = StyleSheet.create({
     marginRight: 4,
   },
   infoText: {
-    ...Theme.typography.caption,
-    color: Theme.colors.textSecondary,
     fontSize: 11,
-  },
-  emptyContainer: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: Theme.spacing.xxl,
-    marginTop: Theme.spacing.xxl,
-  },
-  emptyText: {
-    ...Theme.typography.body,
-    color: Theme.colors.textSecondary,
-    marginTop: Theme.spacing.md,
-  },
-  fabContainer: {
-    position: 'absolute',
-    bottom: Theme.spacing.lg,
-    right: Theme.spacing.lg,
-  },
-  fab: {
-    backgroundColor: Theme.colors.primary,
-    width: 60,
-    height: 60,
-    borderRadius: 30,
-    justifyContent: 'center',
-    alignItems: 'center',
-    ...Theme.shadows.md,
+    color: Theme.colors.textMuted,
+    flex: 1,
   },
 });

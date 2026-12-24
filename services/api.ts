@@ -3,6 +3,13 @@ import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 import { useAuthStore } from '../store/authStore';
 import { useAppStore } from '../store/appStore';
 
+export class AuthExpiredError extends Error {
+  constructor() {
+    super('Session expired. Please sign in again.');
+    this.name = 'AuthExpiredError';
+  }
+}
+
 const api = axios.create({
   baseURL: 'https://retailer-api.bizgripsolutions.com/',
   timeout: 30000,
@@ -57,10 +64,11 @@ api.interceptors.response.use(
 
       const { refreshToken, logout, setTokens } = useAuthStore.getState();
 
-      // If it's already a retry or we don't have a refresh token, log out immediately and suppress the error
+      // If it's already a retry or we don't have a refresh token, log out and reject cleanly
+      // so callers & React Query exit loading states instead of leaking pending promises.
       if (originalRequest._retry || !refreshToken) {
         logout();
-        return new Promise(() => {});
+        return Promise.reject(new AuthExpiredError());
       }
 
       if (isRefreshing) {
@@ -73,10 +81,7 @@ api.interceptors.response.use(
             }
             return api(originalRequest);
           })
-          .catch(() => {
-            // When refresh fails and the queue is rejected, return pending promise to suppress error
-            return new Promise(() => {});
-          });
+          .catch(() => Promise.reject(new AuthExpiredError()));
       }
 
       originalRequest._retry = true;
@@ -102,7 +107,7 @@ api.interceptors.response.use(
       } catch (err) {
         processQueue(err, null);
         logout();
-        return new Promise(() => {});
+        return Promise.reject(new AuthExpiredError());
       } finally {
         isRefreshing = false;
       }

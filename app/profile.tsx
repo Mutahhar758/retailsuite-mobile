@@ -10,36 +10,45 @@ import {
   Platform,
   Modal,
   TextInput,
-  ActivityIndicator
+  ActivityIndicator,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import Constants from 'expo-constants';
+import { Ionicons } from '@expo/vector-icons';
+import { useRouter } from 'expo-router';
 import { Theme } from '../constants/theme';
 import { useAuthStore } from '../store/authStore';
 import { useAppStore } from '../store/appStore';
-import Animated, { FadeInDown } from 'react-native-reanimated';
-import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
 import { BiometricService } from '../services/biometricService';
+import { useToast } from '../components/ui/ToastProvider';
+import { AddLicenseModal } from '../components/AddLicenseModal';
 import api from '../services/api';
 
 export default function ProfileScreen() {
-  const user = useAuthStore((state) => state.user);
-  const logout = useAuthStore((state) => state.logout);
-  const { isBiometricEnabled, setBiometricEnabled } = useAuthStore();
-  const { currentTenantIdentifier } = useAppStore();
+  const user = useAuthStore((s) => s.user);
+  const logout = useAuthStore((s) => s.logout);
+  const isBiometricEnabled = useAuthStore((s) => s.isBiometricEnabled);
+  const setBiometricEnabled = useAuthStore((s) => s.setBiometricEnabled);
+
+  const currentTenantIdentifier = useAppStore((s) => s.currentTenantIdentifier);
+  const licenses = useAppStore((s) => s.licenses);
+  const setCurrentTenant = useAppStore((s) => s.setCurrentTenant);
+  const currentOrgName = useAppStore(
+    (s) => s.licenses.find((l) => l.tenantIdentifier === s.currentTenantIdentifier)?.name
+  );
+
+  const toast = useToast();
   const router = useRouter();
 
   const [isBiometricSupported, setIsBiometricSupported] = useState(false);
+  const [addOrgVisible, setAddOrgVisible] = useState(false);
+  const [switchingOrg, setSwitchingOrg] = useState(false);
   const [passwordModalVisible, setPasswordModalVisible] = useState(false);
   const [verifyPassword, setVerifyPassword] = useState('');
   const [verifyLoading, setVerifyLoading] = useState(false);
 
   useEffect(() => {
-    const checkBiometricSupport = async () => {
-      const supported = await BiometricService.isSupported();
-      setIsBiometricSupported(supported);
-    };
-    checkBiometricSupport();
+    BiometricService.isSupported().then(setIsBiometricSupported).catch(() => {});
   }, []);
 
   const handleToggleBiometrics = async (value: boolean) => {
@@ -47,14 +56,14 @@ export default function ProfileScreen() {
       const cleared = await BiometricService.clearCredentials();
       if (cleared) {
         setBiometricEnabled(false);
-        Alert.alert('Disabled', 'Biometric login has been disabled.');
+        toast.info('Biometric login disabled.');
       }
       return;
     }
 
     const supported = await BiometricService.isSupported();
     if (!supported) {
-      Alert.alert('Not Supported', 'Biometrics (fingerprint/face recognition) are not available or not set up on this device.');
+      toast.warning('Biometrics are not set up on this device.');
       return;
     }
 
@@ -64,7 +73,7 @@ export default function ProfileScreen() {
 
   const handleVerifyPassword = async () => {
     if (!verifyPassword.trim()) {
-      Alert.alert('Error', 'Please enter your password.');
+      toast.warning('Please enter your password.');
       return;
     }
 
@@ -72,7 +81,7 @@ export default function ProfileScreen() {
     try {
       const username = user?.email;
       if (!username) {
-        Alert.alert('Error', 'Unable to retrieve your username.');
+        toast.error('Unable to retrieve your username.');
         setVerifyLoading(false);
         return;
       }
@@ -80,186 +89,247 @@ export default function ProfileScreen() {
       const response = await api.post('/api/auth/login', {
         login: username,
         loginType: 'Username',
-        password: verifyPassword
+        password: verifyPassword,
       });
 
       const body = response.data?.body || response.data;
       if (body && (body.token || body.accessToken)) {
-        const saved = await BiometricService.saveCredentials(username, verifyPassword, currentTenantIdentifier || '');
+        const saved = await BiometricService.saveCredentials(
+          username,
+          verifyPassword,
+          currentTenantIdentifier || ''
+        );
         if (saved) {
           setBiometricEnabled(true);
           setPasswordModalVisible(false);
           setVerifyPassword('');
-          Alert.alert('Success', 'Biometric login has been enabled.');
+          toast.success('Biometric login enabled.');
         } else {
-          Alert.alert('Error', 'Failed to securely save credentials.');
+          toast.error('Failed to securely save credentials.');
         }
       } else {
-        Alert.alert('Error', 'Invalid response from server.');
+        toast.error('Invalid response from server.');
       }
     } catch (error: any) {
-      const errorMessage = error.response?.data?.metadata?.message || error.message || 'Incorrect password';
-      Alert.alert('Verification Failed', errorMessage);
+      const errorMessage =
+        error.response?.data?.metadata?.message || error.message || 'Incorrect password';
+      toast.error(errorMessage);
     } finally {
       setVerifyLoading(false);
     }
   };
 
+  const handleSwitchOrganization = async (tenantId: string, orgName: string) => {
+    if (tenantId === currentTenantIdentifier || switchingOrg) return;
+    setSwitchingOrg(true);
+    try {
+      setCurrentTenant(tenantId);
+      await useAuthStore.getState().loadProfileAndPermissions();
+      toast.success(`Switched to ${orgName}`);
+      router.replace('/(tabs)/dashboard');
+    } catch {
+      toast.error('Failed to switch organization.');
+    } finally {
+      setSwitchingOrg(false);
+    }
+  };
+
   const handleLogout = () => {
-    Alert.alert(
-      "Logout",
-      "Are you sure you want to log out?",
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Logout",
-          style: "destructive",
-          onPress: () => {
-            logout();
-            router.replace('/(auth)/login');
-          }
-        }
-      ]
-    );
+    Alert.alert('Log Out', 'Are you sure you want to log out?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Log Out',
+        style: 'destructive',
+        onPress: () => {
+          logout();
+          router.replace('/(auth)/login');
+        },
+      },
+    ]);
   };
 
   const username = user?.email?.split('@')[0] || 'Admin';
   const email = user?.email || 'admin@example.com';
+  const roleLabel = user?.isOwner ? 'Owner' : user?.role || 'Staff';
+  const appVersion = Constants.expoConfig?.version || '1.0.0';
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
+      {/* Clean Top Bar with Back Button */}
+      <View style={styles.topBar}>
+        <TouchableOpacity
+          onPress={() => router.back()}
+          style={styles.backBtn}
+          accessibilityLabel="Go back"
+        >
+          <Ionicons name="arrow-back" size={22} color={Theme.colors.text} />
+        </TouchableOpacity>
+        <Text style={styles.topBarTitle}>Profile &amp; Settings</Text>
+        <View style={styles.backBtnSpacer} />
+      </View>
+
       <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-
-        <Animated.View entering={FadeInDown.duration(600)} style={styles.header}>
-          <Text style={styles.title}>Profile</Text>
-        </Animated.View>
-
-        <Animated.View entering={FadeInDown.delay(100).duration(600)} style={styles.profileCard}>
+        {/* Identity Card */}
+        <View style={styles.profileCard}>
           <View style={styles.avatarContainer}>
             <Text style={styles.avatarText}>{username.charAt(0).toUpperCase()}</Text>
           </View>
           <Text style={styles.nameText}>{username}</Text>
           <Text style={styles.emailText}>{email}</Text>
-        </Animated.View>
-
-        <Animated.View entering={FadeInDown.delay(200).duration(600)} style={styles.section}>
-          <Text style={styles.sectionTitle}>Account</Text>
-
-          <TouchableOpacity style={styles.menuItem}>
-            <View style={[styles.iconWrapper, { backgroundColor: Theme.colors.primary + '15' }]}>
-              <Ionicons name="person-outline" size={20} color={Theme.colors.primary} />
+          <View style={styles.badgesRow}>
+            <View style={styles.roleBadge}>
+              <Ionicons name="shield-checkmark-outline" size={13} color={Theme.colors.primary} />
+              <Text style={styles.roleBadgeText}>{roleLabel}</Text>
             </View>
-            <Text style={styles.menuText}>Personal Information</Text>
-            <Ionicons name="chevron-forward" size={20} color={Theme.colors.border} />
-          </TouchableOpacity>
+            {currentOrgName ? (
+              <View style={styles.orgBadge}>
+                <Ionicons name="business-outline" size={13} color={Theme.colors.textSecondary} />
+                <Text style={styles.orgBadgeText} numberOfLines={1}>
+                  {currentOrgName}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+        </View>
 
-          <TouchableOpacity style={styles.menuItem}>
-            <View style={[styles.iconWrapper, { backgroundColor: Theme.colors.success + '15' }]}>
-              <Ionicons name="shield-checkmark-outline" size={20} color={Theme.colors.success} />
-            </View>
-            <Text style={styles.menuText}>Security</Text>
-            <Ionicons name="chevron-forward" size={20} color={Theme.colors.border} />
-          </TouchableOpacity>
+        {/* Organizations Switcher */}
+        <View style={styles.section}>
+          <View style={styles.sectionHeaderRow}>
+            <Text style={styles.sectionTitle}>Organization</Text>
+            <TouchableOpacity onPress={() => setAddOrgVisible(true)}>
+              <Text style={styles.addOrgLink}>+ Add New</Text>
+            </TouchableOpacity>
+          </View>
+          {licenses.map((lic) => {
+            const isActive = lic.tenantIdentifier === currentTenantIdentifier;
+            return (
+              <TouchableOpacity
+                key={lic.tenantIdentifier}
+                style={[styles.menuItem, isActive && styles.activeOrgRow]}
+                disabled={switchingOrg}
+                onPress={() => handleSwitchOrganization(lic.tenantIdentifier, lic.name)}
+              >
+                <View
+                  style={[
+                    styles.iconWrapper,
+                    {
+                      backgroundColor: isActive
+                        ? Theme.colors.primarySoft
+                        : Theme.colors.surfaceMuted,
+                    },
+                  ]}
+                >
+                  <Ionicons
+                    name="business-outline"
+                    size={20}
+                    color={isActive ? Theme.colors.primary : Theme.colors.textSecondary}
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.menuText} numberOfLines={1}>
+                    {lic.name}
+                  </Text>
+                  <Text style={styles.menuSubtext}>
+                    {isActive ? 'Active workspace' : 'Tap to switch'}
+                  </Text>
+                </View>
+                {switchingOrg && isActive ? (
+                  <ActivityIndicator size="small" color={Theme.colors.primary} />
+                ) : isActive ? (
+                  <Ionicons name="checkmark-circle" size={20} color={Theme.colors.primary} />
+                ) : (
+                  <Ionicons name="swap-horizontal-outline" size={18} color={Theme.colors.textMuted} />
+                )}
+              </TouchableOpacity>
+            );
+          })}
+        </View>
 
+        {/* Security Section */}
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Security</Text>
           <View style={styles.menuItem}>
-            <View style={[styles.iconWrapper, { backgroundColor: Theme.colors.primary + '15' }]}>
+            <View style={[styles.iconWrapper, { backgroundColor: Theme.colors.primarySoft }]}>
               <Ionicons name="finger-print-outline" size={20} color={Theme.colors.primary} />
             </View>
-            <Text style={styles.menuText}>Biometric Login</Text>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.menuText}>Biometric Login</Text>
+              <Text style={styles.menuSubtext}>Use fingerprint or Face ID for faster sign-in</Text>
+            </View>
             {isBiometricSupported ? (
               <Switch
                 value={isBiometricEnabled}
                 onValueChange={handleToggleBiometrics}
                 trackColor={{ false: Theme.colors.border, true: Theme.colors.primary }}
-                thumbColor={Platform.OS === 'ios' ? undefined : (isBiometricEnabled ? Theme.colors.white : Theme.colors.background)}
+                thumbColor={
+                  Platform.OS === 'ios'
+                    ? undefined
+                    : isBiometricEnabled
+                    ? Theme.colors.white
+                    : Theme.colors.surfaceMuted
+                }
               />
             ) : (
-              <Text style={styles.disabledText}>Not Supported</Text>
+              <Text style={styles.disabledText}>Unavailable</Text>
             )}
           </View>
-        </Animated.View>
+        </View>
 
-        <Animated.View entering={FadeInDown.delay(300).duration(600)} style={styles.section}>
-          <Text style={styles.sectionTitle}>Preferences</Text>
+        {/* Logout */}
+        <TouchableOpacity style={styles.logoutBtn} onPress={handleLogout}>
+          <Ionicons name="log-out-outline" size={20} color={Theme.colors.danger} />
+          <Text style={styles.logoutText}>Log Out</Text>
+        </TouchableOpacity>
 
-          <TouchableOpacity style={styles.menuItem}>
-            <View style={[styles.iconWrapper, { backgroundColor: Theme.colors.warning + '15' }]}>
-              <Ionicons name="notifications-outline" size={20} color={Theme.colors.warning} />
-            </View>
-            <Text style={styles.menuText}>Notifications</Text>
-            <Ionicons name="chevron-forward" size={20} color={Theme.colors.border} />
-          </TouchableOpacity>
-
-          <TouchableOpacity style={styles.menuItem}>
-            <View style={[styles.iconWrapper, { backgroundColor: Theme.colors.secondary + '15' }]}>
-              <Ionicons name="color-palette-outline" size={20} color={Theme.colors.secondary} />
-            </View>
-            <Text style={styles.menuText}>Appearance</Text>
-            <Ionicons name="chevron-forward" size={20} color={Theme.colors.border} />
-          </TouchableOpacity>
-        </Animated.View>
-
-        <Animated.View entering={FadeInDown.delay(400).duration(600)} style={styles.logoutSection}>
-          <TouchableOpacity style={styles.logoutBtn} onPress={handleLogout}>
-            <Ionicons name="log-out-outline" size={22} color={Theme.colors.danger} />
-            <Text style={styles.logoutText}>Log Out</Text>
-          </TouchableOpacity>
-        </Animated.View>
-
-        <Text style={styles.versionText}>Retail Suite v1.0.3</Text>
-
+        <Text style={styles.versionText}>Retail Suite v{appVersion}</Text>
       </ScrollView>
 
-      <Modal visible={passwordModalVisible} transparent animationType="fade">
+      {/* Biometric Password Verification Modal */}
+      <Modal
+        visible={passwordModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPasswordModalVisible(false)}
+      >
         <View style={styles.modalOverlay}>
-          <View style={styles.modalContainer}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Confirm Password</Text>
-              <TouchableOpacity onPress={() => setPasswordModalVisible(false)} disabled={verifyLoading}>
-                <Ionicons name="close" size={24} color={Theme.colors.textSecondary} />
-              </TouchableOpacity>
-            </View>
-            
-            <Text style={styles.modalSubtitle}>Please enter your password to enable biometric login.</Text>
-
-            <View style={styles.modalInputGroup}>
-              <View style={styles.modalInputWrapper}>
-                <Ionicons name="lock-closed-outline" size={20} color={Theme.colors.textSecondary} style={styles.modalInputIcon} />
-                <TextInput
-                  style={styles.modalInput}
-                  placeholder="Password"
-                  placeholderTextColor={Theme.colors.textSecondary}
-                  value={verifyPassword}
-                  onChangeText={setVerifyPassword}
-                  secureTextEntry
-                  autoCapitalize="none"
-                />
-              </View>
-            </View>
-
-            <View style={styles.modalFooter}>
-              <TouchableOpacity 
-                style={[styles.modalButton, styles.modalCancelButton]} 
-                onPress={() => setPasswordModalVisible(false)} 
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>Verify Password</Text>
+            <Text style={styles.modalSubtitle}>
+              Enter your current password to securely enable biometric login.
+            </Text>
+            <TextInput
+              style={styles.modalInput}
+              placeholder="Password"
+              placeholderTextColor={Theme.colors.textMuted}
+              secureTextEntry
+              value={verifyPassword}
+              onChangeText={setVerifyPassword}
+              autoFocus
+            />
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                style={styles.modalCancelBtn}
+                onPress={() => setPasswordModalVisible(false)}
                 disabled={verifyLoading}
               >
-                <Text style={styles.modalCancelButtonText}>Cancel</Text>
+                <Text style={styles.modalCancelText}>Cancel</Text>
               </TouchableOpacity>
-              <TouchableOpacity 
-                style={styles.modalButton} 
-                onPress={handleVerifyPassword} 
+              <TouchableOpacity
+                style={styles.modalConfirmBtn}
+                onPress={handleVerifyPassword}
                 disabled={verifyLoading}
               >
                 {verifyLoading ? (
-                  <ActivityIndicator color={Theme.colors.white} />
+                  <ActivityIndicator size="small" color={Theme.colors.white} />
                 ) : (
-                  <Text style={styles.modalButtonText}>Enable</Text>
+                  <Text style={styles.modalConfirmText}>Enable</Text>
                 )}
               </TouchableOpacity>
             </View>
           </View>
         </View>
       </Modal>
+      <AddLicenseModal visible={addOrgVisible} onClose={() => setAddOrgVisible(false)} />
     </SafeAreaView>
   );
 }
@@ -269,6 +339,31 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: Theme.colors.background,
   },
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: Theme.spacing.md,
+    height: Theme.layout.headerHeight,
+    backgroundColor: Theme.colors.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: Theme.colors.border,
+  },
+  backBtn: {
+    width: Theme.layout.minTouchTarget,
+    height: Theme.layout.minTouchTarget,
+    borderRadius: Theme.radii.round,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  backBtnSpacer: {
+    width: Theme.layout.minTouchTarget,
+  },
+  topBarTitle: {
+    fontSize: 17,
+    fontWeight: '700',
+    color: Theme.colors.text,
+  },
   container: {
     flex: 1,
   },
@@ -276,185 +371,261 @@ const styles = StyleSheet.create({
     padding: Theme.spacing.md,
     paddingBottom: 40,
   },
-  header: {
-    marginBottom: Theme.spacing.xl,
-    marginTop: Theme.spacing.md,
-  },
-  title: {
-    ...Theme.typography.h1,
-    color: Theme.colors.text,
-  },
   profileCard: {
-    backgroundColor: Theme.colors.white,
-    borderRadius: Theme.radii.xl,
-    padding: Theme.spacing.md,
-    marginBottom: Theme.spacing.lg,
-    ...Theme.shadows.md,
+    alignItems: 'center',
+    backgroundColor: Theme.colors.surface,
+    borderRadius: Theme.radii.lg,
+    padding: Theme.spacing.lg,
+    marginBottom: Theme.spacing.md,
+    borderWidth: 1,
+    borderColor: Theme.colors.borderSubtle,
+    ...Theme.shadows.xs,
   },
   avatarContainer: {
-    width: 80,
-    height: 80,
-    borderRadius: 40,
-    backgroundColor: Theme.colors.primary,
+    width: 72,
+    height: 72,
+    borderRadius: Theme.radii.round,
+    backgroundColor: Theme.colors.primarySoft,
+    borderWidth: 2,
+    borderColor: Theme.colors.primaryBorder,
     justifyContent: 'center',
     alignItems: 'center',
-    marginBottom: Theme.spacing.md,
-    ...Theme.shadows.sm,
+    marginBottom: 12,
   },
   avatarText: {
-    fontSize: 32,
-    fontWeight: 'bold',
-    color: Theme.colors.white,
+    fontSize: 28,
+    fontWeight: '700',
+    color: Theme.colors.primary,
   },
   nameText: {
-    ...Theme.typography.h2,
+    fontSize: 20,
+    fontWeight: '700',
     color: Theme.colors.text,
-    marginBottom: 4,
   },
   emailText: {
-    ...Theme.typography.body,
+    fontSize: 14,
+    color: Theme.colors.textSecondary,
+    marginTop: 2,
+  },
+  badgesRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 12,
+  },
+  roleBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: Theme.colors.primarySoft,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: Theme.radii.round,
+  },
+  roleBadgeText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: Theme.colors.primary,
+  },
+  orgBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: Theme.colors.surfaceMuted,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: Theme.radii.round,
+    maxWidth: 200,
+  },
+  orgBadgeText: {
+    fontSize: 12,
+    fontWeight: '500',
     color: Theme.colors.textSecondary,
   },
   section: {
-    backgroundColor: Theme.colors.white,
-    borderRadius: Theme.radii.xl,
+    backgroundColor: Theme.colors.surface,
+    borderRadius: Theme.radii.lg,
     padding: Theme.spacing.md,
-    marginBottom: Theme.spacing.lg,
-    ...Theme.shadows.sm,
+    marginBottom: Theme.spacing.md,
+    borderWidth: 1,
+    borderColor: Theme.colors.borderSubtle,
+    ...Theme.shadows.xs,
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 8,
+  },
+  addOrgLink: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: Theme.colors.primary,
+  },
+  activeOrgRow: {
+    backgroundColor: Theme.colors.primarySoft + '45',
+    borderRadius: Theme.radii.md,
+    paddingHorizontal: 8,
+    marginHorizontal: -8,
   },
   sectionTitle: {
-    ...Theme.typography.small,
-    color: Theme.colors.textSecondary,
-    fontWeight: '600',
+    fontSize: 13,
+    fontWeight: '700',
+    color: Theme.colors.textMuted,
     textTransform: 'uppercase',
-    letterSpacing: 1,
-    marginBottom: Theme.spacing.md,
+    letterSpacing: 0.5,
+    marginBottom: 10,
   },
   menuItem: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: Theme.colors.border + '50',
+    gap: 12,
+    paddingVertical: 10,
+    borderTopWidth: 1,
+    borderTopColor: Theme.colors.borderSubtle,
+    minHeight: 54,
+  },
+  prefBlock: {
+    paddingVertical: 6,
+    marginBottom: 8,
+  },
+  prefHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginBottom: 10,
+  },
+  segmentedRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  segmentBtn: {
+    flex: 1,
+    paddingVertical: 9,
+    borderRadius: Theme.radii.md,
+    backgroundColor: Theme.colors.surfaceMuted,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: Theme.colors.border,
+  },
+  segmentBtnActive: {
+    backgroundColor: Theme.colors.primary,
+    borderColor: Theme.colors.primary,
+  },
+  segmentText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: Theme.colors.textSecondary,
+  },
+  segmentTextActive: {
+    color: Theme.colors.white,
   },
   iconWrapper: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
+    width: 38,
+    height: 38,
+    borderRadius: Theme.radii.md,
     justifyContent: 'center',
     alignItems: 'center',
-    marginRight: Theme.spacing.md,
   },
   menuText: {
-    flex: 1,
-    ...Theme.typography.bodyMedium,
+    fontSize: 15,
+    fontWeight: '600',
     color: Theme.colors.text,
-    fontWeight: '500',
   },
-  logoutSection: {
-    marginTop: Theme.spacing.md,
-    marginBottom: Theme.spacing.xl,
+  menuSubtext: {
+    fontSize: 12,
+    color: Theme.colors.textSecondary,
+    marginTop: 2,
+  },
+  disabledText: {
+    fontSize: 12,
+    color: Theme.colors.textMuted,
+    fontWeight: '500',
   },
   logoutBtn: {
     flexDirection: 'row',
-    backgroundColor: Theme.colors.white,
-    padding: Theme.spacing.lg,
-    borderRadius: Theme.radii.xl,
-    justifyContent: 'center',
     alignItems: 'center',
-    ...Theme.shadows.sm,
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: Theme.colors.dangerSoft,
+    borderRadius: Theme.radii.md,
+    height: 48,
+    marginTop: 4,
     borderWidth: 1,
-    borderColor: Theme.colors.danger + '20',
+    borderColor: Theme.colors.danger + '30',
   },
   logoutText: {
-    ...Theme.typography.h3,
+    fontSize: 15,
+    fontWeight: '700',
     color: Theme.colors.danger,
-    marginLeft: Theme.spacing.sm,
   },
   versionText: {
     textAlign: 'center',
-    color: Theme.colors.textSecondary,
     fontSize: 12,
-    opacity: 0.6,
-  },
-  disabledText: {
-    ...Theme.typography.small,
-    color: Theme.colors.textSecondary,
-    opacity: 0.5,
+    color: Theme.colors.textMuted,
+    marginTop: 18,
   },
   modalOverlay: {
     flex: 1,
     backgroundColor: Theme.colors.glassDark,
     justifyContent: 'center',
-    alignItems: 'center',
-    padding: Theme.spacing.md,
+    padding: Theme.spacing.lg,
   },
-  modalContainer: {
-    width: '100%',
-    backgroundColor: Theme.colors.white,
+  modalCard: {
+    backgroundColor: Theme.colors.surface,
     borderRadius: Theme.radii.lg,
-    padding: Theme.spacing.md,
-    ...Theme.shadows.lg,
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: Theme.spacing.sm,
+    padding: Theme.spacing.lg,
   },
   modalTitle: {
-    ...Theme.typography.h3,
+    fontSize: 18,
+    fontWeight: '700',
     color: Theme.colors.text,
   },
   modalSubtitle: {
-    ...Theme.typography.caption,
+    fontSize: 14,
     color: Theme.colors.textSecondary,
-    marginBottom: Theme.spacing.md,
-  },
-  modalInputGroup: {
-    marginBottom: Theme.spacing.lg,
-  },
-  modalInputWrapper: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: Theme.colors.background,
-    borderRadius: Theme.radii.md,
-    borderWidth: 1,
-    borderColor: Theme.colors.border,
-    paddingHorizontal: Theme.spacing.md,
-  },
-  modalInputIcon: {
-    marginRight: Theme.spacing.sm,
+    marginTop: 6,
+    marginBottom: 16,
   },
   modalInput: {
-    flex: 1,
-    height: 50,
-    ...Theme.typography.body,
+    height: 46,
+    borderWidth: 1,
+    borderColor: Theme.colors.border,
+    borderRadius: Theme.radii.md,
+    paddingHorizontal: 14,
+    fontSize: 15,
     color: Theme.colors.text,
+    backgroundColor: Theme.colors.surfaceSubtle,
+    marginBottom: 16,
   },
-  modalFooter: {
+  modalActions: {
     flexDirection: 'row',
     justifyContent: 'flex-end',
-    gap: Theme.spacing.md,
+    gap: 10,
   },
-  modalButton: {
-    backgroundColor: Theme.colors.primary,
-    paddingHorizontal: Theme.spacing.lg,
-    paddingVertical: Theme.spacing.md,
-    borderRadius: Theme.radii.md,
+  modalCancelBtn: {
+    paddingHorizontal: 16,
+    height: 44,
     justifyContent: 'center',
-    alignItems: 'center',
-    minWidth: 100,
+    borderRadius: Theme.radii.md,
+    backgroundColor: Theme.colors.surfaceMuted,
   },
-  modalCancelButton: {
-    backgroundColor: Theme.colors.background,
-  },
-  modalButtonText: {
-    color: Theme.colors.white,
-    ...Theme.typography.bodyMedium,
-  },
-  modalCancelButtonText: {
+  modalCancelText: {
     color: Theme.colors.textSecondary,
-    ...Theme.typography.bodyMedium,
+    fontWeight: '600',
+  },
+  modalConfirmBtn: {
+    paddingHorizontal: 20,
+    height: 44,
+    justifyContent: 'center',
+    borderRadius: Theme.radii.md,
+    backgroundColor: Theme.colors.primary,
+    minWidth: 86,
+    alignItems: 'center',
+  },
+  modalConfirmText: {
+    color: Theme.colors.white,
+    fontWeight: '700',
   },
 });

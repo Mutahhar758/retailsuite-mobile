@@ -42,6 +42,7 @@ import {
   ItemCategoryDto,
 } from '../../services/itemCategoryService';
 import { useAppStore } from '../../store/appStore';
+import { LOOKUP_STALE_TIME, queryClient, queryKeys } from '../../services/queryClient';
 import {
   MobileSaleReceiptModal,
   type MobileSaleReceiptData,
@@ -82,8 +83,9 @@ export function NormalSaleScreen() {
     syncAttachments,
   } = useVoucherAttachments('SL', voucherNo, isEdit);
 
-  const { currentTenantIdentifier, licenses } = useAppStore();
-  const currentOrg = licenses.find((l) => l.tenantIdentifier === currentTenantIdentifier);
+  const currentOrg = useAppStore((s) =>
+    s.licenses.find((l) => l.tenantIdentifier === s.currentTenantIdentifier)
+  );
   const hasSecondaryQty = currentOrg?.hasSecondaryQty ?? false;
 
   const [loading, setLoading] = useState(true);
@@ -125,16 +127,53 @@ export function NormalSaleScreen() {
     fetchLookups();
   }, []);
 
+  const itemsById = useMemo(() => {
+    const map = new Map<string, Item>();
+    for (const item of items) {
+      map.set(String(item.id), item);
+    }
+    return map;
+  }, [items]);
+
   const fetchLookups = async () => {
     try {
+      const tenantId = useAppStore.getState().currentTenantIdentifier;
       const [custs, narrs, itms, unts, catPrices, custCats, itmCats] = await Promise.all([
-        chartOfAccountService.getCustomerAccounts(),
-        narrationService.getActiveNarrationsLookup(),
-        inventoryService.getItemsLookup(),
-        inventoryService.getUnits(),
+        queryClient.fetchQuery({
+          queryKey: queryKeys.lookups.customerAccounts(tenantId),
+          queryFn: () => chartOfAccountService.getCustomerAccounts(),
+          staleTime: LOOKUP_STALE_TIME,
+        }),
+        queryClient.fetchQuery({
+          queryKey: queryKeys.lookups.narrations(tenantId),
+          queryFn: () => narrationService.getActiveNarrationsLookup(),
+          staleTime: LOOKUP_STALE_TIME,
+        }),
+        queryClient.fetchQuery({
+          queryKey: queryKeys.lookups.items(tenantId, false),
+          queryFn: () => inventoryService.getItemsLookup(),
+          staleTime: LOOKUP_STALE_TIME,
+        }),
+        queryClient.fetchQuery({
+          queryKey: queryKeys.lookups.units(tenantId),
+          queryFn: () => inventoryService.getUnits(),
+          staleTime: LOOKUP_STALE_TIME,
+        }),
         inventoryService.getCustomerCategoryPrices().catch(() => []),
-        customerCategoryService.getLookup().catch(() => []),
-        itemCategoryService.getActiveItemCategoriesLookup().catch(() => []),
+        queryClient
+          .fetchQuery({
+            queryKey: queryKeys.lookups.customerCategories(tenantId),
+            queryFn: () => customerCategoryService.getLookup(),
+            staleTime: LOOKUP_STALE_TIME,
+          })
+          .catch(() => []),
+        queryClient
+          .fetchQuery({
+            queryKey: queryKeys.lookups.itemCategories(tenantId),
+            queryFn: () => itemCategoryService.getActiveItemCategoriesLookup(),
+            staleTime: LOOKUP_STALE_TIME,
+          })
+          .catch(() => []),
       ]);
       const safeCusts = custs || [];
       const itmCatMap = new Map<string, string>((itmCats || []).map((c) => [c.code, c.title]));
@@ -918,7 +957,7 @@ export function NormalSaleScreen() {
               </View>
             ) : (
               lines.map((line) => {
-                const itemObj = items.find((i) => String(i.id) === String(line.itemId));
+                const itemObj = itemsById.get(String(line.itemId));
                 const selectableUnits = getSelectablePrimaryUnits(itemObj, units);
                 const activeUnitOpt =
                   selectableUnits.find((u) => u.unitId === line.selectedUnitId) ||

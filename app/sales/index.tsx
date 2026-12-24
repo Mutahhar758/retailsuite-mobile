@@ -7,184 +7,227 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   RefreshControl,
-  TextInput
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter, useFocusEffect } from 'expo-router';
+import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import Animated, { FadeInUp, FadeInDown } from 'react-native-reanimated';
+import { useInfiniteQuery } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { Theme } from '../../constants/theme';
+import { useAppStore } from '../../store/appStore';
+import { useDebounce } from '../../hooks/useDebounce';
+import { queryKeys } from '../../services/queryClient';
 import { saleService, SaleDto } from '../../services/saleService';
+import { formatCurrency } from '../../utils/numberUtils';
+import {
+  EmptyState,
+  ErrorState,
+  FloatingActionButton,
+  ScreenSearchBar,
+} from '../../components/ui/ListPrimitives';
+import { ListRowSkeleton } from '../../components/ui/Skeleton';
+
+const PAGE_SIZE = 20;
+
+const SaleCard = React.memo<{
+  item: SaleDto;
+  onOpen: (voucherNo: string) => void;
+  onCopy: (voucherNo: string) => void;
+}>(function SaleCard({ item, onOpen, onCopy }) {
+  const dateLabel = dayjs(item.date).format('DD MMM YYYY');
+  const createdLabel = dayjs(item.createdOn).format('DD-MMM-YYYY hh:mm A');
+  const modifiedLabel = item.lastModifiedBy
+    ? dayjs(item.lastModifiedOn).format('DD-MMM-YYYY hh:mm A')
+    : null;
+
+  return (
+    <TouchableOpacity
+      style={styles.card}
+      activeOpacity={0.75}
+      onPress={() => onOpen(item.voucherNo)}
+    >
+      <View style={styles.cardHeader}>
+        <View style={styles.voucherBadge}>
+          <Text style={styles.voucherNo}>SL-{String(item.voucherNo).padStart(5, '0')}</Text>
+        </View>
+        <View style={styles.headerRight}>
+          <Text style={styles.date}>{dateLabel}</Text>
+          <TouchableOpacity
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            onPress={(e) => {
+              e.stopPropagation?.();
+              onCopy(item.voucherNo);
+            }}
+            accessibilityLabel="Duplicate sale"
+          >
+            <Ionicons name="copy-outline" size={18} color={Theme.colors.primary} />
+          </TouchableOpacity>
+        </View>
+      </View>
+
+      <View style={styles.cardBody}>
+        <Text style={styles.account} numberOfLines={1}>
+          {item.account || 'Walk-in Customer'}
+        </Text>
+        <Text style={styles.amount}>{formatCurrency(item.amount)}</Text>
+      </View>
+
+      <View style={styles.cardFooter}>
+        <View style={{ flex: 1 }}>
+          <View style={styles.infoRow}>
+            <Ionicons
+              name="add-circle-outline"
+              size={13}
+              color={Theme.colors.textMuted}
+              style={styles.infoIcon}
+            />
+            <Text style={styles.infoText} numberOfLines={1}>
+              {item.createdBy || 'System'} · {createdLabel}
+            </Text>
+          </View>
+          {modifiedLabel && (
+            <View style={styles.infoRow}>
+              <Ionicons
+                name="create-outline"
+                size={13}
+                color={Theme.colors.textMuted}
+                style={styles.infoIcon}
+              />
+              <Text style={styles.infoText} numberOfLines={1}>
+                Edited: {item.lastModifiedBy} · {modifiedLabel}
+              </Text>
+            </View>
+          )}
+        </View>
+        <Ionicons name="chevron-forward" size={16} color={Theme.colors.textMuted} />
+      </View>
+    </TouchableOpacity>
+  );
+});
 
 export default function SalesListScreen() {
   const router = useRouter();
-  const [sales, setSales] = useState<SaleDto[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [page, setPage] = useState(1);
-  const [hasMore, setHasMore] = useState(true);
+  const tenantId = useAppStore((s) => s.currentTenantIdentifier);
   const [searchQuery, setSearchQuery] = useState('');
+  const debouncedSearch = useDebounce(searchQuery.trim(), 300);
 
-  const PAGE_SIZE = 20;
+  const salesQuery = useInfiniteQuery({
+    queryKey: queryKeys.lists.sales(tenantId, debouncedSearch),
+    initialPageParam: 1,
+    queryFn: ({ pageParam }) =>
+      saleService.getList({
+        pageNumber: pageParam,
+        pageSize: PAGE_SIZE,
+        ...(debouncedSearch ? { searchTerm: debouncedSearch } : {}),
+      }),
+    getNextPageParam: (lastPage, allPages) =>
+      allPages.length < (lastPage.totalPages || 0) ? allPages.length + 1 : undefined,
+  });
 
-  const fetchSales = useCallback(async (pageNumber = 1) => {
-    try {
-      const result = await saleService.getList({ pageNumber, pageSize: PAGE_SIZE });
-      setSales(prev => {
-        if (pageNumber === 1) return result.data;
-        const seen = new Set(prev.map(r => r.voucherNo));
-        return [...prev, ...result.data.filter(r => !seen.has(r.voucherNo))];
-      });
-      setPage(pageNumber);
-      setHasMore(pageNumber < result.totalPages);
-    } catch (error) {
-      console.error('Failed to fetch sales', error);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-      setLoadingMore(false);
+  const sales = useMemo(() => {
+    const pages = salesQuery.data?.pages ?? [];
+    const seen = new Set<string>();
+    const merged: SaleDto[] = [];
+    for (const p of pages) {
+      for (const row of p.data || []) {
+        if (!seen.has(row.voucherNo)) {
+          seen.add(row.voucherNo);
+          merged.push(row);
+        }
+      }
     }
-  }, []);
+    return merged;
+  }, [salesQuery.data]);
 
-  useFocusEffect(
-    useCallback(() => {
-      fetchSales(1);
-    }, [fetchSales])
+  const handleOpen = useCallback(
+    (voucherNo: string) => router.push(`/sales/${voucherNo}` as any),
+    [router]
   );
 
-  const onRefresh = () => {
-    setRefreshing(true);
-    fetchSales(1);
-  };
-
-  const onEndReached = () => {
-    if (loading || refreshing || loadingMore || !hasMore) return;
-    setLoadingMore(true);
-    fetchSales(page + 1);
-  };
-
-  const filteredSales = useMemo(() => {
-    if (!searchQuery.trim()) return sales;
-    const q = searchQuery.toLowerCase().trim();
-    return sales.filter(s => 
-      (s.voucherNo && s.voucherNo.toLowerCase().includes(q)) ||
-      (s.account && s.account.toLowerCase().includes(q)) ||
-      (s.createdBy && s.createdBy.toLowerCase().includes(q))
-    );
-  }, [sales, searchQuery]);
-
-  const renderItem = ({ item, index }: { item: SaleDto; index: number }) => (
-    <Animated.View entering={FadeInUp.delay(Math.min(index * 40, 400)).duration(400)}>
-      <TouchableOpacity 
-        style={styles.card} 
-        onPress={() => router.push(`/sales/${item.voucherNo}` as any)}
-      >
-        <View style={styles.cardHeader}>
-          <View style={styles.voucherBadge}>
-            <Text style={styles.voucherNo}>SL-{String(item.voucherNo).padStart(5, '0')}</Text>
-          </View>
-          <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-            <Text style={[styles.date, { marginRight: 10 }]}>{new Date(item.date).toLocaleDateString()}</Text>
-            <TouchableOpacity 
-              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-              onPress={(e) => {
-                e.stopPropagation?.();
-                router.push({ pathname: '/sales/[voucherNo]' as any, params: { voucherNo: item.voucherNo, mode: 'copy' } });
-              }}
-            >
-              <Ionicons name="copy-outline" size={17} color={Theme.colors.primary} />
-            </TouchableOpacity>
-          </View>
-        </View>
-        <View style={styles.cardBody}>
-          <Text style={styles.account} numberOfLines={1}>{item.account || 'Walk-in Customer'}</Text>
-          <Text style={styles.amount}>Rs. {(item.amount ?? 0).toLocaleString(undefined, { minimumFractionDigits: 0 })}</Text>
-        </View>
-        <View style={styles.cardFooter}>
-          <View style={{ flex: 1 }}>
-            <View style={styles.infoRow}>
-              <Ionicons name="add-circle-outline" size={13} color={Theme.colors.textSecondary} style={styles.infoIcon} />
-              <Text style={styles.infoText}>
-                Created: {item.createdBy || 'System'} | {dayjs(item.createdOn).format('DD-MMM-YYYY hh:mm A')}
-              </Text>
-            </View>
-            {!!item.lastModifiedBy && (
-              <View style={styles.infoRow}>
-                <Ionicons name="create-outline" size={13} color={Theme.colors.textSecondary} style={styles.infoIcon} />
-                <Text style={styles.infoText}>
-                  Modified: {item.lastModifiedBy} | {dayjs(item.lastModifiedOn).format('DD-MMM-YYYY hh:mm A')}
-                </Text>
-              </View>
-            )}
-          </View>
-          <Ionicons name="chevron-forward" size={16} color={Theme.colors.textSecondary} />
-        </View>
-      </TouchableOpacity>
-    </Animated.View>
+  const handleCopy = useCallback(
+    (voucherNo: string) =>
+      router.push({
+        pathname: '/sales/[voucherNo]' as any,
+        params: { voucherNo, mode: 'copy' },
+      }),
+    [router]
   );
+
+  const renderItem = useCallback(
+    ({ item }: { item: SaleDto }) => (
+      <SaleCard item={item} onOpen={handleOpen} onCopy={handleCopy} />
+    ),
+    [handleOpen, handleCopy]
+  );
+
+  const onEndReached = useCallback(() => {
+    if (salesQuery.hasNextPage && !salesQuery.isFetchingNextPage) {
+      salesQuery.fetchNextPage();
+    }
+  }, [salesQuery]);
 
   return (
-    <SafeAreaView style={styles.safeArea}>
-      <View style={styles.searchContainer}>
-        <Ionicons name="search" size={18} color={Theme.colors.textSecondary} style={styles.searchIcon} />
-        <TextInput
-          style={styles.searchInput}
-          placeholder="Search by customer or voucher #..."
-          placeholderTextColor={Theme.colors.textSecondary}
-          value={searchQuery}
-          onChangeText={setSearchQuery}
-          clearButtonMode="while-editing"
-        />
-        {searchQuery.length > 0 && (
-          <TouchableOpacity onPress={() => setSearchQuery('')} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-            <Ionicons name="close-circle" size={18} color={Theme.colors.textSecondary} />
-          </TouchableOpacity>
-        )}
-      </View>
+    <SafeAreaView style={styles.safeArea} edges={['bottom']}>
+      <ScreenSearchBar
+        value={searchQuery}
+        onChangeText={setSearchQuery}
+        placeholder="Search by customer or voucher #..."
+      />
 
-      {loading ? (
-        <View style={styles.centered}>
-          <ActivityIndicator size="large" color={Theme.colors.primary} />
-        </View>
+      {salesQuery.isPending ? (
+        <ListRowSkeleton count={7} />
+      ) : salesQuery.isError && sales.length === 0 ? (
+        <ErrorState
+          message="Could not load sales vouchers."
+          onRetry={() => salesQuery.refetch()}
+        />
       ) : (
         <FlatList
-          data={filteredSales}
+          data={sales}
           keyExtractor={(item) => item.voucherNo}
           renderItem={renderItem}
           contentContainerStyle={styles.listContainer}
+          initialNumToRender={10}
+          maxToRenderPerBatch={10}
+          windowSize={7}
+          removeClippedSubviews
           refreshControl={
-            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Theme.colors.primary} />
+            <RefreshControl
+              refreshing={salesQuery.isRefetching && !salesQuery.isFetchingNextPage}
+              onRefresh={() => {
+                salesQuery.refetch();
+              }}
+              tintColor={Theme.colors.primary}
+              colors={[Theme.colors.primary]}
+            />
           }
           onEndReached={onEndReached}
-          onEndReachedThreshold={0.5}
+          onEndReachedThreshold={0.4}
           ListFooterComponent={
-            loadingMore ? (
+            salesQuery.isFetchingNextPage ? (
               <View style={{ paddingVertical: 16 }}>
                 <ActivityIndicator size="small" color={Theme.colors.primary} />
               </View>
             ) : undefined
           }
           ListEmptyComponent={
-            <View style={styles.emptyContainer}>
-              <Ionicons name="receipt-outline" size={64} color={Theme.colors.border} />
-              <Text style={styles.emptyText}>
-                {searchQuery ? 'No matching sales found.' : 'No sales found.'}
-              </Text>
-            </View>
+            <EmptyState
+              icon="receipt-outline"
+              title={debouncedSearch ? 'No matching sales' : 'No sales yet'}
+              subtitle={
+                debouncedSearch
+                  ? 'Try a different customer name or voucher number.'
+                  : 'Tap + below to create your first sale voucher.'
+              }
+            />
           }
         />
       )}
 
-      <Animated.View entering={FadeInDown.delay(300).duration(500)} style={styles.fabContainer}>
-        <TouchableOpacity
-          style={styles.fab}
-          onPress={() => router.push('/sales/new' as any)}
-        >
-          <Ionicons name="add" size={30} color={Theme.colors.white} />
-        </TouchableOpacity>
-      </Animated.View>
+      <FloatingActionButton
+        accessibilityLabel="Create new sale"
+        onPress={() => router.push('/sales/new' as any)}
+      />
     </SafeAreaView>
   );
 }
@@ -194,79 +237,62 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: Theme.colors.background,
   },
-  searchContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: Theme.colors.white,
-    marginHorizontal: Theme.spacing.md,
-    marginTop: Theme.spacing.sm,
-    marginBottom: Theme.spacing.xs,
-    paddingHorizontal: Theme.spacing.md,
-    borderRadius: Theme.radii.md,
-    height: 44,
-    ...Theme.shadows.sm,
-  },
-  searchIcon: {
-    marginRight: Theme.spacing.sm,
-  },
-  searchInput: {
-    flex: 1,
-    ...Theme.typography.body,
-    color: Theme.colors.text,
-    height: '100%',
-  },
-  centered: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
   listContainer: {
     padding: Theme.spacing.md,
     paddingBottom: 100,
   },
   card: {
-    backgroundColor: Theme.colors.white,
+    backgroundColor: Theme.colors.surface,
     borderRadius: Theme.radii.lg,
     padding: Theme.spacing.md,
-    marginBottom: Theme.spacing.md,
-    ...Theme.shadows.sm,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: Theme.colors.borderSubtle,
+    ...Theme.shadows.xs,
   },
   cardHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: Theme.spacing.sm,
+    marginBottom: 8,
+  },
+  headerRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
   },
   voucherBadge: {
-    backgroundColor: 'rgba(108, 99, 255, 0.1)',
-    paddingHorizontal: Theme.spacing.sm,
-    paddingVertical: 2,
-    borderRadius: Theme.radii.sm,
+    backgroundColor: Theme.colors.primarySoft,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: Theme.radii.xs,
   },
   voucherNo: {
-    ...Theme.typography.caption,
+    fontSize: 12,
     fontWeight: '700',
     color: Theme.colors.primary,
   },
   date: {
-    ...Theme.typography.caption,
+    fontSize: 12,
     color: Theme.colors.textSecondary,
+    fontWeight: '500',
   },
   cardBody: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: Theme.spacing.sm,
+    marginBottom: 10,
+    gap: 10,
   },
   account: {
-    ...Theme.typography.body,
+    fontSize: 15,
     fontWeight: '600',
     color: Theme.colors.text,
     flex: 1,
-    marginRight: Theme.spacing.sm,
   },
   amount: {
-    ...Theme.typography.h3,
+    fontSize: 16,
+    fontWeight: '700',
     color: Theme.colors.primary,
   },
   cardFooter: {
@@ -274,8 +300,8 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     borderTopWidth: 1,
-    borderTopColor: Theme.colors.border,
-    paddingTop: Theme.spacing.sm,
+    borderTopColor: Theme.colors.borderSubtle,
+    paddingTop: 8,
   },
   infoRow: {
     flexDirection: 'row',
@@ -286,32 +312,8 @@ const styles = StyleSheet.create({
     marginRight: 4,
   },
   infoText: {
-    ...Theme.typography.caption,
-    fontSize: 10,
-    color: Theme.colors.textSecondary,
-  },
-  emptyContainer: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 60,
-  },
-  emptyText: {
-    ...Theme.typography.body,
-    color: Theme.colors.textSecondary,
-    marginTop: Theme.spacing.md,
-  },
-  fabContainer: {
-    position: 'absolute',
-    bottom: Theme.spacing.xl,
-    right: Theme.spacing.xl,
-  },
-  fab: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    backgroundColor: Theme.colors.primary,
-    justifyContent: 'center',
-    alignItems: 'center',
-    ...Theme.shadows.md,
+    fontSize: 11,
+    color: Theme.colors.textMuted,
+    flex: 1,
   },
 });

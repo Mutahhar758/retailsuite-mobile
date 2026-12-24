@@ -46,5 +46,17 @@ export const chartOfAccountService = {
   async getHeads(level: number = 4) {
     const response = await api.get('/api/chartofaccounts/heads', { params: { level } });
     return response.data.body as ChartOfAccountHeadDto[];
-  }
+  },
+
+  async getLookup(prefix: string, level?: number) {
+    const response = await api.get('/api/chartofaccounts/lookup', {
+      params: { prefix, ...(level !== undefined ? { level } : {}) },
+    });
+    return (response.data.body || []) as ChartOfAccountHeadDto[];
+  },
+
+  async create(data: { title: string; parentId: string }) {
+    const response = await api.post('/api/chartofaccounts', data);
+    return response.data.body as string;
+  },
 };

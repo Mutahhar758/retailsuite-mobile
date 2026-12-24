@@ -12,6 +12,7 @@ import * as Haptics from 'expo-haptics';
 import { Theme } from '../../constants/theme';
 import { Item } from '../../services/inventoryService';
 import { parseBarcodePayload, ParsedBarcodeResult } from '../../utils/barcodeParser';
+import { useDebounce } from '../../hooks/useDebounce';
 import { InlineBarcodeCameraStrip } from './InlineBarcodeCameraStrip';
 
 export interface FastItemEntryBarProps {
@@ -41,6 +42,7 @@ export const FastItemEntryBar: React.FC<FastItemEntryBarProps> = ({
   categoryMap,
 }) => {
   const [query, setQuery] = useState('');
+  const debouncedQuery = useDebounce(query, 160);
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [scanFeedback, setScanFeedback] = useState<string | null>(null);
   const [scanFeedbackError, setScanFeedbackError] = useState<boolean>(false);
@@ -69,9 +71,9 @@ export const FastItemEntryBar: React.FC<FastItemEntryBarProps> = ({
     return Array.from(map.entries()).map(([code, title]) => ({ code, title }));
   }, [items, categoryMap]);
 
-  // Suggestions for fast search dropdown
+  // Suggestions for fast search dropdown (debounced)
   const suggestions = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = debouncedQuery.trim().toLowerCase();
     if (!q) return [];
     // Strip multiplier prefix like "5*" when showing live suggestions
     const cleanQ = q.includes('*') ? q.split('*').pop()!.trim() : q;
@@ -86,11 +88,11 @@ export const FastItemEntryBar: React.FC<FastItemEntryBarProps> = ({
           (i.itemKey && i.itemKey.toLowerCase().includes(cleanQ))
       )
       .slice(0, 8);
-  }, [items, query]);
+  }, [items, debouncedQuery]);
 
-  // Filtered items for POS Grid
+  // Filtered items for POS Grid (debounced)
   const gridItems = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = debouncedQuery.trim().toLowerCase();
     return items
       .filter((i) => {
         if (selectedCategory !== 'ALL' && i.itemCategoryCode !== selectedCategory) {
@@ -104,7 +106,7 @@ export const FastItemEntryBar: React.FC<FastItemEntryBarProps> = ({
         );
       })
       .slice(0, 60);
-  }, [items, selectedCategory, query]);
+  }, [items, selectedCategory, debouncedQuery]);
 
   const triggerFeedback = (msg: string, isError = false) => {
     setScanFeedbackError(isError);

@@ -20,6 +20,7 @@ import * as Haptics from 'expo-haptics';
 import * as ImagePicker from 'expo-image-picker';
 import dayjs from 'dayjs';
 import { Theme } from '../../constants/theme';
+import { useDebounce } from '../../hooks/useDebounce';
 import { ChartOfAccountHeadDto } from '../../services/chartOfAccountService';
 import {
   KhataLedgerEntryDto,
@@ -108,8 +109,10 @@ export const KhataEntrySheet: React.FC<KhataEntrySheetProps> = ({
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
+  const debouncedPartySearch = useDebounce(partySearch, 180);
+
   const otherParties = useMemo(() => {
-    const q = partySearch.trim().toLowerCase();
+    const q = debouncedPartySearch.trim().toLowerCase();
     return parties.filter((p) => {
       if (p.accountId === partyAccountId) return false;
       if (!q) return true;
@@ -119,7 +122,7 @@ export const KhataEntrySheet: React.FC<KhataEntrySheetProps> = ({
         p.accountId.toLowerCase().includes(q)
       );
     });
-  }, [parties, partyAccountId, partySearch]);
+  }, [parties, partyAccountId, debouncedPartySearch]);
 
   const selectedCounterpartParty = useMemo(
     () => parties.find((p) => p.accountId === counterpartPartyId) || null,
@@ -183,21 +186,20 @@ export const KhataEntrySheet: React.FC<KhataEntrySheetProps> = ({
 
   const parsedAmount = parseFloat(amountText.replace(/,/g, '')) || 0;
 
-  // Live balance preview for current party
-  const computePreviewBalance = (): number => {
+  // Memoized live balance preview for current party
+  const previewBalance = useMemo((): number => {
     let base = currentBalance;
     if (editingEntry) {
       base -= editingEntry.dr - editingEntry.cr;
     }
     if (isTransfer) {
-      // FROM_CURRENT: Cr current party (-amount); TO_CURRENT: Dr current party (+amount)
       return transferFlow === 'FROM_CURRENT' ? base - parsedAmount : base + parsedAmount;
     }
     return isIn ? base - parsedAmount : base + parsedAmount;
-  };
+  }, [currentBalance, editingEntry, isTransfer, transferFlow, isIn, parsedAmount]);
 
-  // Live balance preview for counterpart party (in transfer mode)
-  const computeCounterpartPreviewBalance = (): number | null => {
+  // Memoized live balance preview for counterpart party (in transfer mode)
+  const counterpartPreviewBalance = useMemo((): number | null => {
     if (!isTransfer || !selectedCounterpartParty) return null;
     let base = selectedCounterpartParty.balance;
     if (
@@ -205,15 +207,10 @@ export const KhataEntrySheet: React.FC<KhataEntrySheetProps> = ({
       editingEntry.vType === 'JV' &&
       editingEntry.counterpartAccountId === selectedCounterpartParty.accountId
     ) {
-      // Reverse old opposite effect on counterpart
       base += editingEntry.dr - editingEntry.cr;
     }
-    // FROM_CURRENT: Dr counterpart (+amount); TO_CURRENT: Cr counterpart (-amount)
     return transferFlow === 'FROM_CURRENT' ? base + parsedAmount : base - parsedAmount;
-  };
-
-  const previewBalance = computePreviewBalance();
-  const counterpartPreviewBalance = computeCounterpartPreviewBalance();
+  }, [isTransfer, selectedCounterpartParty, editingEntry, transferFlow, parsedAmount]);
 
   const selectedCashBankTitle =
     cashBankAccounts.find((a) => a.account === cashBankId)?.title || 'Select Cash/Bank';
@@ -923,7 +920,7 @@ export const KhataEntrySheet: React.FC<KhataEntrySheetProps> = ({
                   {otherParties.length === 0 ? (
                     <Text style={styles.emptyPickerText}>No matching parties found</Text>
                   ) : (
-                    otherParties.map((p) => {
+                    otherParties.slice(0, 40).map((p) => {
                       const selected = p.accountId === counterpartPartyId;
                       return (
                         <TouchableOpacity
@@ -955,6 +952,11 @@ export const KhataEntrySheet: React.FC<KhataEntrySheetProps> = ({
                         </TouchableOpacity>
                       );
                     })
+                  )}
+                  {otherParties.length > 40 && (
+                    <Text style={styles.emptyPickerText}>
+                      Showing first 40 of {otherParties.length} parties. Type to filter...
+                    </Text>
                   )}
                 </ScrollView>
               </View>

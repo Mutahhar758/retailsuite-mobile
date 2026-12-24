@@ -1,29 +1,28 @@
-import { useRouter } from 'expo-router';
+import { Redirect } from 'expo-router';
+import { View, ActivityIndicator } from 'react-native';
 import { useAuthStore } from '../store/authStore';
 import { useAppStore } from '../store/appStore';
-import { useEffect } from 'react';
-import { View, ActivityIndicator } from 'react-native';
 import { Theme } from '../constants/theme';
 
 export default function Index() {
-  const authHydrated = useAuthStore(state => state._hasHydrated);
-  const appHydrated = useAppStore(state => state._hasHydrated);
-  const isAuthenticated = useAuthStore(state => state.isAuthenticated);
-  const router = useRouter();
+  const authHydrated = useAuthStore((s) => s._hasHydrated);
+  const appHydrated = useAppStore((s) => s._hasHydrated);
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
 
-  useEffect(() => {
-    if (authHydrated && appHydrated) {
-      if (isAuthenticated) {
-        router.replace('/(tabs)/dashboard');
-      } else {
-        router.replace('/(auth)/login');
-      }
-    }
-  }, [authHydrated, appHydrated, isAuthenticated, router]);
+  if (!authHydrated || !appHydrated) {
+    return (
+      <View
+        style={{
+          flex: 1,
+          justifyContent: 'center',
+          alignItems: 'center',
+          backgroundColor: Theme.colors.background,
+        }}
+      >
+        <ActivityIndicator size="large" color={Theme.colors.primary} />
+      </View>
+    );
+  }
 
-  return (
-    <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: Theme.colors.background }}>
-      <ActivityIndicator size="large" color={Theme.colors.primary} />
-    </View>
-  );
+  return <Redirect href={isAuthenticated ? '/(tabs)/dashboard' : '/(auth)/login'} />;
 }

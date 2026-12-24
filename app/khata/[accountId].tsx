@@ -15,9 +15,14 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import * as Haptics from 'expo-haptics';
 import dayjs from 'dayjs';
 import { Theme } from '../../constants/theme';
-import { useAuthStore } from '../../store/authStore';
+import { useAppStore } from '../../store/appStore';
+import { usePermissions } from '../../hooks/usePermissions';
+import { useCashBankAccountsLookup } from '../../hooks/useMasterLookups';
+import { queryKeys } from '../../services/queryClient';
 import {
   KhataLedgerEntryDto,
   KhataLedgerResponse,
@@ -25,10 +30,6 @@ import {
   formatKhataAmount,
   khataService,
 } from '../../services/khataService';
-import {
-  ChartOfAccountHeadDto,
-  chartOfAccountService,
-} from '../../services/chartOfAccountService';
 import { reportService } from '../../services/reportService';
 import { extractErrorMessage } from '../../services/api';
 import {
@@ -52,12 +53,9 @@ export default function PartyKhataDetailScreen() {
     title?: string;
   }>();
   const router = useRouter();
-  const { user, permissions } = useAuthStore();
-
-  const hasPermission = (action: string, resource: string) => {
-    if (user?.isOwner) return true;
-    return permissions.includes(`Permissions.${resource}.${action}`);
-  };
+  const qc = useQueryClient();
+  const tenantId = useAppStore((s) => s.currentTenantIdentifier);
+  const { isOwner, hasPermission } = usePermissions();
 
   const canCreateReceipt = hasPermission('Create', 'ReceiptVouchers');
   const canUpdateReceipt = hasPermission('Update', 'ReceiptVouchers');
@@ -69,7 +67,7 @@ export default function PartyKhataDetailScreen() {
   const canUpdateJournal = hasPermission('Update', 'JournalVouchers');
   const canDeleteJournal = hasPermission('Delete', 'JournalVouchers');
   const canViewStatementPdf =
-    user?.isOwner ||
+    isOwner ||
     hasPermission('View', 'AccountStatement') ||
     hasPermission('View', 'Reports');
 
@@ -78,9 +76,19 @@ export default function PartyKhataDetailScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [period, setPeriod] = useState<PeriodKey>('ALL');
 
-  const [cashBankAccounts, setCashBankAccounts] = useState<ChartOfAccountHeadDto[]>([]);
+  const cashBankQuery = useCashBankAccountsLookup();
+  const cashBankAccounts = useMemo(() => cashBankQuery.data ?? [], [cashBankQuery.data]);
   const [defaultCashBankId, setDefaultCashBankId] = useState('');
-  const [allParties, setAllParties] = useState<KhataPartyDto[]>([]);
+
+  // Reuse cached parties list from KhataHomeScreen instead of unconditionally refetching
+  const partiesQuery = useQuery({
+    queryKey: queryKeys.khata.parties(tenantId),
+    queryFn: () => khataService.getParties(),
+  });
+  const allParties: KhataPartyDto[] = useMemo(
+    () => partiesQuery.data?.parties ?? [],
+    [partiesQuery.data]
+  );
 
   // IN/OUT Entry Sheet State
   const [sheetVisible, setSheetVisible] = useState(false);
@@ -129,47 +137,31 @@ export default function PartyKhataDetailScreen() {
   );
 
   const refreshParties = useCallback(async () => {
-    try {
-      const summary = await khataService.getParties();
-      setAllParties(summary.parties || []);
-    } catch {
-      // non-fatal
-    }
-  }, []);
+    await qc.invalidateQueries({ queryKey: queryKeys.khata.parties(tenantId) });
+  }, [qc, tenantId]);
 
   useEffect(() => {
+    if (cashBankAccounts.length === 0) return;
     let active = true;
-    (async () => {
-      try {
-        const [cbList, savedId, partySummary] = await Promise.all([
-          chartOfAccountService.getCashBankAccounts(),
-          khataService.getSavedCashBankAccount(),
-          khataService.getParties().catch(() => null),
-        ]);
+    khataService
+      .getSavedCashBankAccount()
+      .then((savedId) => {
         if (!active) return;
-        const safeList = cbList || [];
-        setCashBankAccounts(safeList);
-        if (partySummary?.parties) {
-          setAllParties(partySummary.parties);
-        }
-
-        if (savedId && safeList.some((a) => a.account === savedId)) {
+        if (savedId && cashBankAccounts.some((a) => a.account === savedId)) {
           setDefaultCashBankId(savedId);
         } else {
           const cashDefault =
-            safeList.find((a) => a.title.toLowerCase().includes('cash in hand')) ||
-            safeList.find((a) => a.title.toLowerCase().includes('cash')) ||
-            safeList[0];
+            cashBankAccounts.find((a) => a.title.toLowerCase().includes('cash in hand')) ||
+            cashBankAccounts.find((a) => a.title.toLowerCase().includes('cash')) ||
+            cashBankAccounts[0];
           if (cashDefault) setDefaultCashBankId(cashDefault.account);
         }
-      } catch {
-        // non-fatal, handled when opening entry sheet
-      }
-    })();
+      })
+      .catch(() => {});
     return () => {
       active = false;
     };
-  }, []);
+  }, [cashBankAccounts]);
 
   useEffect(() => {
     if (!accountId) return;
@@ -533,7 +525,10 @@ export default function PartyKhataDetailScreen() {
             !canCreateReceipt && styles.actionBtnDisabled,
           ]}
           activeOpacity={0.85}
-          onPress={() => handleOpenNewEntry('IN')}
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+            handleOpenNewEntry('IN');
+          }}
         >
           <Text style={styles.actionBtnTitle}>+ IN</Text>
           <Text style={styles.actionBtnSub}>You Got</Text>
@@ -542,11 +537,14 @@ export default function PartyKhataDetailScreen() {
         <TouchableOpacity
           style={[
             styles.actionBtn,
-            { backgroundColor: '#4F46E5' },
+            { backgroundColor: Theme.colors.primary },
             !canCreateJournal && styles.actionBtnDisabled,
           ]}
           activeOpacity={0.85}
-          onPress={() => handleOpenNewEntry('TRANSFER')}
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+            handleOpenNewEntry('TRANSFER');
+          }}
         >
           <Text style={styles.actionBtnTitle}>⇄ Transfer</Text>
           <Text style={styles.actionBtnSub}>Party to Party</Text>
@@ -559,7 +557,10 @@ export default function PartyKhataDetailScreen() {
             !canCreatePayment && styles.actionBtnDisabled,
           ]}
           activeOpacity={0.85}
-          onPress={() => handleOpenNewEntry('OUT')}
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+            handleOpenNewEntry('OUT');
+          }}
         >
           <Text style={styles.actionBtnTitle}>− OUT</Text>
           <Text style={styles.actionBtnSub}>You Gave</Text>

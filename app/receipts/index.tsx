@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useMemo } from 'react';
 import {
   View,
   Text,
@@ -6,134 +6,196 @@ import {
   FlatList,
   TouchableOpacity,
   ActivityIndicator,
-  RefreshControl
+  RefreshControl,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter, useFocusEffect } from 'expo-router';
+import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import Animated, { FadeInUp, FadeInDown } from 'react-native-reanimated';
+import { useInfiniteQuery } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { Theme } from '../../constants/theme';
+import { useAppStore } from '../../store/appStore';
+import { useDebounce } from '../../hooks/useDebounce';
+import { queryKeys } from '../../services/queryClient';
 import { receiptService, ReceiptDto } from '../../services/receiptService';
+import { formatCurrency } from '../../utils/numberUtils';
+import {
+  EmptyState,
+  ErrorState,
+  FloatingActionButton,
+  ScreenSearchBar,
+} from '../../components/ui/ListPrimitives';
+import { ListRowSkeleton } from '../../components/ui/Skeleton';
+
+const PAGE_SIZE = 20;
+
+const ReceiptCard = React.memo<{
+  item: ReceiptDto;
+  onPress: (voucherNo: string) => void;
+}>(function ReceiptCard({ item, onPress }) {
+  return (
+  <TouchableOpacity
+    style={styles.card}
+    activeOpacity={0.75}
+    onPress={() => onPress(item.voucherNo)}
+  >
+    <View style={styles.cardHeader}>
+      <View style={styles.voucherBadge}>
+        <Text style={styles.voucherNo}>RV-{String(item.voucherNo).padStart(5, '0')}</Text>
+      </View>
+      <Text style={styles.date}>{dayjs(item.date).format('DD MMM YYYY')}</Text>
+    </View>
+    <View style={styles.cardBody}>
+      <Text style={styles.narration} numberOfLines={1}>
+        {item.narration || 'No narration'}
+      </Text>
+      <Text style={styles.amount}>{formatCurrency(item.amount)}</Text>
+    </View>
+    <View style={styles.cardFooter}>
+      <View style={{ flex: 1 }}>
+        <View style={styles.infoRow}>
+          <Ionicons
+            name="add-circle-outline"
+            size={13}
+            color={Theme.colors.textMuted}
+            style={styles.infoIcon}
+          />
+          <Text style={styles.infoText} numberOfLines={1}>
+            {item.createdBy || 'System'} · {dayjs(item.createdOn).format('DD-MMM-YYYY hh:mm A')}
+          </Text>
+        </View>
+        {!!item.lastModifiedBy && (
+          <View style={styles.infoRow}>
+            <Ionicons
+              name="create-outline"
+              size={13}
+              color={Theme.colors.textMuted}
+              style={styles.infoIcon}
+            />
+            <Text style={styles.infoText} numberOfLines={1}>
+              Edited: {item.lastModifiedBy} ·{' '}
+              {dayjs(item.lastModifiedOn).format('DD-MMM-YYYY hh:mm A')}
+            </Text>
+          </View>
+        )}
+      </View>
+      <Ionicons name="chevron-forward" size={16} color={Theme.colors.textMuted} />
+    </View>
+  </TouchableOpacity>
+  );
+});
 
 export default function ReceiptsListScreen() {
   const router = useRouter();
-  const [receipts, setReceipts] = useState<ReceiptDto[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [page, setPage] = useState(1);
-  const [hasMore, setHasMore] = useState(true);
+  const tenantId = useAppStore((s) => s.currentTenantIdentifier);
+  const [searchQuery, setSearchQuery] = useState('');
+  const debouncedSearch = useDebounce(searchQuery.trim().toLowerCase(), 200);
 
-  const PAGE_SIZE = 20;
+  const receiptsQuery = useInfiniteQuery({
+    queryKey: queryKeys.lists.receipts(tenantId),
+    initialPageParam: 1,
+    queryFn: ({ pageParam }) => receiptService.getList({ pageNumber: pageParam, pageSize: PAGE_SIZE }),
+    getNextPageParam: (lastPage, allPages) =>
+      allPages.length < (lastPage.totalPages || 0) ? allPages.length + 1 : undefined,
+  });
 
-  const fetchReceipts = useCallback(async (pageNumber = 1) => {
-    try {
-      const result = await receiptService.getList({ pageNumber, pageSize: PAGE_SIZE });
-      setReceipts(prev => {
-        if (pageNumber === 1) return result.data;
-        const seen = new Set(prev.map(r => r.voucherNo));
-        return [...prev, ...result.data.filter(r => !seen.has(r.voucherNo))];
-      });
-      setPage(pageNumber);
-      setHasMore(pageNumber < result.totalPages);
-    } catch (error) {
-      console.error('Failed to fetch receipts', error);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-      setLoadingMore(false);
+  const receipts = useMemo(() => {
+    const pages = receiptsQuery.data?.pages ?? [];
+    const seen = new Set<string>();
+    const merged: ReceiptDto[] = [];
+    for (const p of pages) {
+      for (const row of p.data || []) {
+        if (!seen.has(row.voucherNo)) {
+          seen.add(row.voucherNo);
+          merged.push(row);
+        }
+      }
     }
-  }, []);
+    if (!debouncedSearch) return merged;
+    return merged.filter(
+      (r) =>
+        r.voucherNo.toLowerCase().includes(debouncedSearch) ||
+        (r.narration && r.narration.toLowerCase().includes(debouncedSearch)) ||
+        (r.createdBy && r.createdBy.toLowerCase().includes(debouncedSearch))
+    );
+  }, [receiptsQuery.data, debouncedSearch]);
 
-  useFocusEffect(
-    useCallback(() => {
-      fetchReceipts(1);
-    }, [fetchReceipts])
+  const handleOpen = useCallback(
+    (voucherNo: string) => router.push(`/receipts/${voucherNo}`),
+    [router]
   );
 
-  const onRefresh = () => {
-    setRefreshing(true);
-    fetchReceipts(1);
-  };
-
-  const onEndReached = () => {
-    if (loading || refreshing || loadingMore || !hasMore) return;
-    setLoadingMore(true);
-    fetchReceipts(page + 1);
-  };
-  const renderItem = ({ item, index }: { item: ReceiptDto; index: number }) => (
-    <Animated.View entering={FadeInUp.delay(index * 100).duration(400)}>
-      <TouchableOpacity 
-        style={styles.card} 
-        onPress={() => router.push(`/receipts/${item.voucherNo}`)}
-      >
-        <View style={styles.cardHeader}>
-          <Text style={styles.voucherNo}>RV-{String(item.voucherNo).padStart(5, '0')}</Text>
-          <Text style={styles.date}>{new Date(item.date).toLocaleDateString()}</Text>
-        </View>
-        <View style={styles.cardBody}>
-          <Text style={styles.narration} numberOfLines={1}>{item.narration || 'No narration'}</Text>
-          <Text style={styles.amount}>Rs. {item.amount.toLocaleString(undefined, { minimumFractionDigits: 0 })}</Text>
-        </View>
-        <View style={styles.cardFooter}>
-          <View style={{ flex: 1 }}>
-            <View style={styles.infoRow}>
-              <Ionicons name="add-circle-outline" size={13} color={Theme.colors.textSecondary} style={styles.infoIcon} />
-              <Text style={styles.infoText}>
-                Created: {item.createdBy || 'System'} | {dayjs(item.createdOn).format('DD-MMM-YYYY hh:mm A')}
-              </Text>
-            </View>
-            {!!item.lastModifiedBy && (
-              <View style={styles.infoRow}>
-                <Ionicons name="create-outline" size={13} color={Theme.colors.textSecondary} style={styles.infoIcon} />
-                <Text style={styles.infoText}>
-                  Modified: {item.lastModifiedBy} | {dayjs(item.lastModifiedOn).format('DD-MMM-YYYY hh:mm A')}
-                </Text>
-              </View>
-            )}
-          </View>
-          <Ionicons name="chevron-forward" size={16} color={Theme.colors.textSecondary} />
-        </View>
-      </TouchableOpacity>
-    </Animated.View>
+  const renderItem = useCallback(
+    ({ item }: { item: ReceiptDto }) => <ReceiptCard item={item} onPress={handleOpen} />,
+    [handleOpen]
   );
+
+  const onEndReached = useCallback(() => {
+    if (receiptsQuery.hasNextPage && !receiptsQuery.isFetchingNextPage) {
+      receiptsQuery.fetchNextPage();
+    }
+  }, [receiptsQuery]);
 
   return (
-    <SafeAreaView style={styles.safeArea}>
-      {loading ? (
-        <View style={styles.centered}>
-          <ActivityIndicator size="large" color={Theme.colors.primary} />
-        </View>
+    <SafeAreaView style={styles.safeArea} edges={['bottom']}>
+      <ScreenSearchBar
+        value={searchQuery}
+        onChangeText={setSearchQuery}
+        placeholder="Search voucher # or narration..."
+      />
+
+      {receiptsQuery.isPending ? (
+        <ListRowSkeleton count={7} />
+      ) : receiptsQuery.isError && receipts.length === 0 ? (
+        <ErrorState
+          message="Could not load receipt vouchers."
+          onRetry={() => receiptsQuery.refetch()}
+        />
       ) : (
         <FlatList
           data={receipts}
           keyExtractor={(item) => item.voucherNo}
           renderItem={renderItem}
           onEndReached={onEndReached}
-          onEndReachedThreshold={0.5}
-          ListFooterComponent={loadingMore ? <ActivityIndicator style={{ marginVertical: 16 }} color={Theme.colors.primary} /> : undefined}
+          onEndReachedThreshold={0.4}
+          initialNumToRender={10}
+          maxToRenderPerBatch={10}
+          windowSize={7}
+          removeClippedSubviews
+          ListFooterComponent={
+            receiptsQuery.isFetchingNextPage ? (
+              <ActivityIndicator style={{ marginVertical: 16 }} color={Theme.colors.primary} />
+            ) : undefined
+          }
           contentContainerStyle={styles.listContainer}
           refreshControl={
-            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Theme.colors.primary} />
+            <RefreshControl
+              refreshing={receiptsQuery.isRefetching && !receiptsQuery.isFetchingNextPage}
+              onRefresh={() => {
+                receiptsQuery.refetch();
+              }}
+              tintColor={Theme.colors.primary}
+              colors={[Theme.colors.primary]}
+            />
           }
           ListEmptyComponent={
-            <View style={styles.emptyContainer}>
-              <Ionicons name="document-text-outline" size={64} color={Theme.colors.border} />
-              <Text style={styles.emptyText}>No receipts found.</Text>
-            </View>
+            <EmptyState
+              icon="document-text-outline"
+              title={debouncedSearch ? 'No matching receipts' : 'No receipts yet'}
+              subtitle={
+                debouncedSearch
+                  ? 'Try another voucher # or narration.'
+                  : 'Tap + below to create your first receipt voucher.'
+              }
+            />
           }
         />
       )}
 
-      <Animated.View entering={FadeInDown.delay(300).duration(500)} style={styles.fabContainer}>
-        <TouchableOpacity
-          style={styles.fab}
-          onPress={() => router.push('/receipts/new')}
-        >
-          <Ionicons name="add" size={30} color={Theme.colors.white} />
-        </TouchableOpacity>
-      </Animated.View>
+      <FloatingActionButton
+        accessibilityLabel="Create new receipt"
+        onPress={() => router.push('/receipts/new')}
+      />
     </SafeAreaView>
   );
 }
@@ -143,50 +205,57 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: Theme.colors.background,
   },
-  centered: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
   listContainer: {
     padding: Theme.spacing.md,
-    paddingBottom: 100, // Space for FAB
+    paddingBottom: 100,
   },
   card: {
-    backgroundColor: Theme.colors.white,
+    backgroundColor: Theme.colors.surface,
     borderRadius: Theme.radii.lg,
     padding: Theme.spacing.md,
-    marginBottom: Theme.spacing.sm,
-    ...Theme.shadows.sm,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: Theme.colors.borderSubtle,
+    ...Theme.shadows.xs,
   },
   cardHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    marginBottom: Theme.spacing.xs,
+    alignItems: 'center',
+    marginBottom: 8,
+  },
+  voucherBadge: {
+    backgroundColor: Theme.colors.successSoft,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: Theme.radii.xs,
   },
   voucherNo: {
-    ...Theme.typography.bodyMedium,
-    color: Theme.colors.primary,
+    fontSize: 12,
+    color: Theme.colors.successDark,
     fontWeight: '700',
   },
   date: {
-    ...Theme.typography.small,
+    fontSize: 12,
     color: Theme.colors.textSecondary,
+    fontWeight: '500',
   },
   cardBody: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: Theme.spacing.sm,
+    marginBottom: 10,
+    gap: 10,
   },
   narration: {
-    ...Theme.typography.body,
+    fontSize: 15,
+    fontWeight: '500',
     color: Theme.colors.text,
     flex: 1,
-    marginRight: Theme.spacing.sm,
   },
   amount: {
-    ...Theme.typography.h3,
+    fontSize: 16,
+    fontWeight: '700',
     color: Theme.colors.success,
   },
   cardFooter: {
@@ -194,8 +263,8 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     borderTopWidth: 1,
-    borderTopColor: Theme.colors.background,
-    paddingTop: Theme.spacing.xs,
+    borderTopColor: Theme.colors.borderSubtle,
+    paddingTop: 8,
   },
   infoRow: {
     flexDirection: 'row',
@@ -206,33 +275,8 @@ const styles = StyleSheet.create({
     marginRight: 4,
   },
   infoText: {
-    ...Theme.typography.caption,
-    color: Theme.colors.textSecondary,
     fontSize: 11,
-  },
-  emptyContainer: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: Theme.spacing.xxl,
-    marginTop: Theme.spacing.xxl,
-  },
-  emptyText: {
-    ...Theme.typography.body,
-    color: Theme.colors.textSecondary,
-    marginTop: Theme.spacing.md,
-  },
-  fabContainer: {
-    position: 'absolute',
-    bottom: Theme.spacing.lg,
-    right: Theme.spacing.lg,
-  },
-  fab: {
-    backgroundColor: Theme.colors.primary,
-    width: 60,
-    height: 60,
-    borderRadius: 30,
-    justifyContent: 'center',
-    alignItems: 'center',
-    ...Theme.shadows.md,
+    color: Theme.colors.textMuted,
+    flex: 1,
   },
 });

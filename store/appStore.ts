@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { clearTenantCache } from '../services/queryClient';
 
 // Safe wrapper to prevent crashes if native module is null
 const safeAsyncStorage = {
@@ -27,13 +28,9 @@ export interface OrganizationLicense {
   hasVariablePackFeature?: boolean;
 }
 
-export type VoiceLanguageMode = 'en-PK' | 'ur-PK' | 'auto';
-
 interface AppState {
   licenses: OrganizationLicense[];
   currentTenantIdentifier: string | null;
-  voiceLanguage: VoiceLanguageMode;
-  setVoiceLanguage: (lang: VoiceLanguageMode) => void;
   addLicense: (license: OrganizationLicense) => void;
   setCurrentTenant: (tenantId: string) => void;
   removeLicense: (licenseKey: string) => void;
@@ -46,8 +43,6 @@ export const useAppStore = create<AppState>()(
     (set) => ({
       licenses: [],
       currentTenantIdentifier: null,
-      voiceLanguage: 'en-PK', // Default to Pakistani English / accent
-      setVoiceLanguage: (lang) => set({ voiceLanguage: lang }),
       _hasHydrated: false,
       setHasHydrated: (state) => set({ _hasHydrated: state }),
       
@@ -60,7 +55,12 @@ export const useAppStore = create<AppState>()(
           currentTenantIdentifier: state.licenses.length === 0 ? license.tenantIdentifier : state.currentTenantIdentifier
         };
       }),
-      setCurrentTenant: (tenantId) => set({ currentTenantIdentifier: tenantId }),
+      setCurrentTenant: (tenantId) => set((state) => {
+        if (state.currentTenantIdentifier !== tenantId) {
+          clearTenantCache();
+        }
+        return { currentTenantIdentifier: tenantId };
+      }),
       removeLicense: (licenseKey) => set((state) => ({
         licenses: state.licenses.filter(l => l.licenseKey !== licenseKey),
         currentTenantIdentifier: state.currentTenantIdentifier && state.licenses.find(l => l.licenseKey === licenseKey)?.tenantIdentifier === state.currentTenantIdentifier 
