@@ -37,6 +37,7 @@ import {
   KhataEntrySheet,
 } from '../../components/khata/KhataEntrySheet';
 import { PdfViewerModal } from '../../components/reports/PdfViewerModal';
+import { getMobileVoucherRoute } from '../../utils/voucherNavigation';
 
 type PeriodKey = 'ALL' | 'MONTH' | '30D' | '90D';
 
@@ -664,9 +665,26 @@ export default function PartyKhataDetailScreen() {
                 Note: {readOnlyEntry?.remarks || readOnlyEntry?.narration}
               </Text>
             )}
-            <Text style={styles.readOnlyHint}>
-              Sales and Purchase vouchers can be edited from Data Entry.
-            </Text>
+            {(() => {
+              const route = readOnlyEntry
+                ? getMobileVoucherRoute(`${readOnlyEntry.vType}-${readOnlyEntry.voucherNo}`)
+                : null;
+              return route ? (
+                <TouchableOpacity
+                  style={[styles.readOnlyCloseBtn, { backgroundColor: Theme.colors.primary, marginBottom: 8 }]}
+                  onPress={() => {
+                    setReadOnlyEntry(null);
+                    router.push(route as any);
+                  }}
+                >
+                  <Text style={[styles.readOnlyCloseText, { color: '#FFFFFF' }]}>Open Voucher</Text>
+                </TouchableOpacity>
+              ) : (
+                <Text style={styles.readOnlyHint}>
+                  Sales and Purchase vouchers can be edited from Data Entry.
+                </Text>
+              );
+            })()}
             <TouchableOpacity
               style={styles.readOnlyCloseBtn}
               onPress={() => setReadOnlyEntry(null)}

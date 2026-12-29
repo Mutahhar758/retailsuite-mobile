@@ -15,7 +15,7 @@ import DateTimePicker from '@react-native-community/datetimepicker';
 import dayjs from 'dayjs';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useLocalSearchParams } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 
 import { Theme } from '../../constants/theme';
@@ -39,6 +39,7 @@ import { itemCategoryService, ItemCategoryDto } from '../../services/itemCategor
 import { settingService } from '../../services/settingService';
 import { PdfViewerModal } from '../../components/reports/PdfViewerModal';
 import { InlineSearchSelect } from '../../components/ui/InlineSearchSelect';
+import { getMobileVoucherRoute } from '../../utils/voucherNavigation';
 
 export type ReportCategory = 'accounts' | 'financial' | 'inventory' | 'commercial';
 
@@ -235,6 +236,7 @@ const ALL_REPORTS: ReportMeta[] = [
 ];
 
 export default function ReportsScreen() {
+  const router = useRouter();
   const { isOwner, permissions } = usePermissions();
   const isWandaFeature = useAppStore((s) => {
     const org = s.licenses.find((l) => l.tenantIdentifier === s.currentTenantIdentifier);
@@ -1661,22 +1663,38 @@ export default function ReportsScreen() {
                 <Text style={[styles.inputLabel, { marginTop: 12, marginBottom: 6 }]}>
                   Recent Activity ({reportData.length} entries)
                 </Text>
-                {reportData.slice(0, 8).map((line: AccountStatementLine, idx: number) => (
-                  <View key={idx} style={styles.lineItemRow}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.lineParticular} numberOfLines={1}>
-                        {line.particular}
-                      </Text>
-                      <Text style={styles.lineSub}>
-                        {dayjs(line.vDate).format('DD MMM YYYY')} • {line.vNo || 'Voucher'}
-                      </Text>
-                    </View>
-                    <View style={{ alignItems: 'flex-end' }}>
-                      {line.dr > 0 && <Text style={{ color: '#047857', fontWeight: '700', fontSize: 13 }}>+ {line.dr.toLocaleString()}</Text>}
-                      {line.cr > 0 && <Text style={{ color: '#b91c1c', fontWeight: '700', fontSize: 13 }}>- {line.cr.toLocaleString()}</Text>}
-                    </View>
-                  </View>
-                ))}
+                {reportData.slice(0, 8).map((line: AccountStatementLine, idx: number) => {
+                  const voucherRoute = getMobileVoucherRoute(line.vNo);
+                  return (
+                    <TouchableOpacity
+                      key={idx}
+                      style={styles.lineItemRow}
+                      activeOpacity={voucherRoute ? 0.7 : 1}
+                      disabled={!voucherRoute}
+                      onPress={() => {
+                        if (voucherRoute) {
+                          router.push(voucherRoute as any);
+                        }
+                      }}
+                    >
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.lineParticular} numberOfLines={1}>
+                          {line.particular}
+                        </Text>
+                        <Text style={styles.lineSub}>
+                          {dayjs(line.vDate).format('DD MMM YYYY')} •{' '}
+                          <Text style={voucherRoute ? { color: '#2563eb', fontWeight: '600' } : undefined}>
+                            {line.vNo || 'Voucher'}
+                          </Text>
+                        </Text>
+                      </View>
+                      <View style={{ alignItems: 'flex-end' }}>
+                        {line.dr > 0 && <Text style={{ color: '#047857', fontWeight: '700', fontSize: 13 }}>+ {line.dr.toLocaleString()}</Text>}
+                        {line.cr > 0 && <Text style={{ color: '#b91c1c', fontWeight: '700', fontSize: 13 }}>- {line.cr.toLocaleString()}</Text>}
+                      </View>
+                    </TouchableOpacity>
+                  );
+                })}
               </View>
             )}
 

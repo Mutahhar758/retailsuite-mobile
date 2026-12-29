@@ -85,6 +85,22 @@ export function generatePdfViewerHtml(base64Data: string, title: string = 'Docum
       width: 100% !important;
       height: auto !important;
     }
+    .annotation-layer {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+    }
+    .pdf-link-hotspot {
+      position: absolute;
+      pointer-events: auto;
+      display: block;
+      cursor: pointer;
+      background: transparent;
+    }
+    .pdf-link-hotspot:active {
+      background: rgba(37, 99, 235, 0.18);
+      border-radius: 3px;
+    }
     .page-badge {
       position: absolute;
       bottom: 8px;
@@ -232,6 +248,41 @@ export function generatePdfViewerHtml(base64Data: string, title: string = 'Docum
             canvasContext: context,
             viewport: viewport
           }).promise;
+
+          try {
+            const annotations = await page.getAnnotations();
+            const linkAnns = (annotations || []).filter(function(a) {
+              return a && a.subtype === 'Link' && (a.url || a.unsafeUrl) && Array.isArray(a.rect) && a.rect.length === 4;
+            });
+            if (linkAnns.length > 0) {
+              const annLayer = document.createElement('div');
+              annLayer.className = 'annotation-layer';
+              linkAnns.forEach(function(ann) {
+                const targetUrl = ann.url || ann.unsafeUrl;
+                const rect = viewport.convertToViewportRectangle(ann.rect);
+                const x1 = Math.min(rect[0], rect[2]);
+                const x2 = Math.max(rect[0], rect[2]);
+                const y1 = Math.min(rect[1], rect[3]);
+                const y2 = Math.max(rect[1], rect[3]);
+                const linkEl = document.createElement('a');
+                linkEl.className = 'pdf-link-hotspot';
+                linkEl.href = targetUrl;
+                linkEl.style.left = ((x1 / viewport.width) * 100) + '%';
+                linkEl.style.top = ((y1 / viewport.height) * 100) + '%';
+                linkEl.style.width = (((x2 - x1) / viewport.width) * 100) + '%';
+                linkEl.style.height = (((y2 - y1) / viewport.height) * 100) + '%';
+                linkEl.addEventListener('click', function(ev) {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  post({ type: 'OPEN_LINK', url: targetUrl });
+                });
+                annLayer.appendChild(linkEl);
+              });
+              card.appendChild(annLayer);
+            }
+          } catch (annErr) {
+            // Ignore annotation errors on PDFs without link annotations
+          }
         }
 
         post({ type: 'STATUS', status: 'COMPLETED' });

@@ -25,7 +25,8 @@ import { ListRowSkeleton } from '../../components/ui/Skeleton';
 const ClosingCard = React.memo<{
   item: DailyStockClosingListItem;
   onPress: (date: string) => void;
-}>(function ClosingCard({ item, onPress }) {
+  onOpenVoucher: (route: string) => void;
+}>(function ClosingCard({ item, onPress, onOpenVoucher }) {
   const formattedDate = dayjs(item.date).format('ddd, DD MMM YYYY');
   const createdLabel = dayjs(item.createdOn).format('DD-MMM-YYYY hh:mm A');
 
@@ -44,18 +45,24 @@ const ClosingCard = React.memo<{
         </View>
         <View style={styles.voucherBadges}>
           {item.saleVoucherNo ? (
-            <View style={[styles.badge, { backgroundColor: Theme.colors.successSoft }]}>
+            <TouchableOpacity
+              style={[styles.badge, { backgroundColor: Theme.colors.successSoft }]}
+              onPress={() => onOpenVoucher(`/sales/${encodeURIComponent(item.saleVoucherNo!)}`)}
+            >
               <Text style={[styles.badgeText, { color: Theme.colors.successDark }]}>
                 SL-{String(item.saleVoucherNo).padStart(4, '0')}
               </Text>
-            </View>
+            </TouchableOpacity>
           ) : null}
           {item.purchaseVoucherNo ? (
-            <View style={[styles.badge, { backgroundColor: Theme.colors.purpleSoft }]}>
+            <TouchableOpacity
+              style={[styles.badge, { backgroundColor: Theme.colors.purpleSoft }]}
+              onPress={() => onOpenVoucher(`/purchases/${encodeURIComponent(item.purchaseVoucherNo!)}`)}
+            >
               <Text style={[styles.badgeText, { color: Theme.colors.purple }]}>
                 PU-{String(item.purchaseVoucherNo).padStart(4, '0')}
               </Text>
-            </View>
+            </TouchableOpacity>
           ) : null}
         </View>
       </View>
@@ -124,11 +131,16 @@ export default function DailyStockClosingsListScreen() {
     [router]
   );
 
+  const handleOpenVoucher = useCallback(
+    (route: string) => router.push(route as any),
+    [router]
+  );
+
   const renderItem = useCallback(
     ({ item }: { item: DailyStockClosingListItem }) => (
-      <ClosingCard item={item} onPress={handleOpen} />
+      <ClosingCard item={item} onPress={handleOpen} onOpenVoucher={handleOpenVoucher} />
     ),
-    [handleOpen]
+    [handleOpen, handleOpenVoucher]
   );
 
   return (

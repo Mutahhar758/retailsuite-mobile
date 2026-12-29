@@ -13,10 +13,12 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 import { Ionicons } from '@expo/vector-icons';
+import { useRouter } from 'expo-router';
 import * as Sharing from 'expo-sharing';
 import * as FileSystem from 'expo-file-system/legacy';
 import { Theme } from '../../constants/theme';
 import { generatePdfViewerHtml } from '../../utils/pdfUtils';
+import { resolveMobileVoucherRouteFromUrl } from '../../utils/voucherNavigation';
 
 interface PdfViewerModalProps {
   visible: boolean;
@@ -37,6 +39,7 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
   fileName = 'report.pdf',
   onClose,
 }) => {
+  const router = useRouter();
   const [totalPages, setTotalPages] = useState<number | null>(null);
   const [htmlContent, setHtmlContent] = useState<string>('');
   const [sharingLoading, setSharingLoading] = useState(false);
@@ -58,6 +61,16 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
       const data = JSON.parse(event.nativeEvent.data);
       if (data.type === 'STATUS' && data.totalPages) {
         setTotalPages(data.totalPages);
+      } else if (data.type === 'OPEN_LINK' && typeof data.url === 'string') {
+        const mobileRoute = resolveMobileVoucherRouteFromUrl(data.url);
+        if (mobileRoute) {
+          onClose();
+          setTimeout(() => {
+            router.push(mobileRoute as any);
+          }, 150);
+        } else {
+          Alert.alert('Voucher Screen Unavailable', 'This voucher type is not editable on mobile yet.');
+        }
       }
     } catch {
       // Ignore non-json messages

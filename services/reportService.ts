@@ -372,7 +372,10 @@ export interface PurchaseSummaryResponse {
 
 async function fetchPdfBase64(url: string, params?: any): Promise<string> {
   const response = await api.get(url, {
-    params,
+    params: {
+      baseUrl: 'https://retailsuite.local',
+      ...(params || {}),
+    },
     responseType: 'arraybuffer'
   });
   return arrayBufferToBase64(response.data);
